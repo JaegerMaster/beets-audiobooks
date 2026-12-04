@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.4 (2026-12-04)
+
+### Fix
+
+- A book in several files is now joined before Beets moves or copies it, instead of afterwards. The library used to receive the separate files first and the joined file later, so a program watching the library folder ended up with both. It now only ever receives the one finished file. When importing with `move`, the separate files are deleted from the source folder once the import has succeeded.
+
 ## v2.0.3 (2026-12-04)
 
 ### Feat

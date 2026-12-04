@@ -33,7 +33,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.3/beets_audiobooks-2.0.3-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.4/beets_audiobooks-2.0.4-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -207,7 +207,7 @@ Only folders that steps 1 to 3 could not settle are sent, each at most twice, an
 
 Every book imported through this plugin ends up as one file with its chapter marks inside it, so any player can list and jump between chapters. This happens after Beets has copied or moved the book into your library; the folder you imported from is not changed beyond what Beets itself does to it.
 
-- **A book that came as several files is joined into one**, without re-encoding, and the separate files in the library are replaced by it. The file takes the book's title. Set `merge_files: false` to keep the files apart, in which case no marks are written for that book.
+- **A book that came as several files is joined into one**, without re-encoding, before Beets moves or copies anything, so the library only ever receives the one finished file. The joined file is written as a hidden temporary file beside the files it is made from, and takes the book's title. When you import with `move`, the separate files are deleted once the book is in the library; with `copy` they are left as they were. Set `merge_files: false` to keep the files apart, in which case no marks are written for that book.
 - **Where the marks go** depends on what is known:
   - one file per chapter: each mark sits exactly where a file began and carries Audible's chapter title;
   - otherwise, when the audio is the length Audible gives for the book: Audible's chapter positions and titles;
@@ -322,7 +322,7 @@ A book tagged from Storytel gets the same tags with two differences: the `ASIN` 
 
 1. A book that is a single file gets no chapter marks when there is no chapter data for it (a Storytel book, a podcast) or when its length differs from Audible's edition. See [Chapter marks](#chapter-marks).
 2. `beet scrub` run by hand removes the chapter marks of MP3 and Opus files. Scrubbing during import does not.
-3. The files of a multi-file book are replaced in the library by the joined file. Keep `import: copy: yes` if you want the originals to stay where you imported them from.
+3. A multi-file book reaches the library as one joined file. With `import: move: yes` the separate files are deleted from the folder you imported from once the import has succeeded; keep `import: copy: yes` if you want them to stay.
 4. Storytel's search is not a documented API and may stop working without notice. Storytel books also carry less detail than Audible ones (no chapter list).
 5. Anything that makes Beets move data (changing the path format and running an update, for example) moves the audio and the cover but leaves `desc.txt` and `reader.txt` behind, because Beets does not associate them with the album. Move them by hand.
 6. One part of a book that is split across several folders is never matched automatically.

@@ -1,6 +1,6 @@
 [project]
 name = "beets-audiobooks"
-version = "2.0.3"
+version = "2.0.4"
 description = "Beets plugin that identifies, tags and chapter-marks audiobooks"
 authors = [
     { name = "Dickson Tan", email = "dickson.tan.2013@gmail.com" }

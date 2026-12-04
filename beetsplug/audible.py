@@ -1,3 +1,4 @@
+import copy
 import datetime
 import logging
 import os
@@ -10,7 +11,7 @@ from tempfile import NamedTemporaryFile
 import mediafile
 import yaml
 from beets import config as beets_config
-from beets import importer, metadata_plugins, ui, util
+from beets import importer, library, metadata_plugins, ui, util
 from beets.autotag.distance import distance
 from beets.autotag.hooks import AlbumInfo, TrackInfo
 from beets.autotag.match import assign_items
@@ -60,6 +61,7 @@ STORYTEL_DATA_SOURCE = "Storytel"
 OTHER_DATA_SOURCES = (STORYTEL_DATA_SOURCE,)
 # Books described by a metadata.yml in their folder
 YAML_DATA_SOURCE = "YAML"
+WORK_DIRECTORY_NAME = ".beets-audiobooks-work"
 # How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
 CHAPTER_ALIGNMENT_GRACE_SEC = 5
 CHAPTER_ALIGNMENT_RATIO = 0.03
@@ -109,6 +111,8 @@ class Audible(MetadataSourcePlugin):
         self.cover_art = {}
         # The chapters each catalogue gave for the books looked at in this run, by book id
         self.book_chapters = {}
+        self.early_merges = {}  # by import task, until the book is in the library
+        self.joined_albums = {}  # then by album id
 
         # Books identified before Beets' own lookup, by the paths of their files
         self.auto_matches = {}
@@ -125,6 +129,7 @@ class Audible(MetadataSourcePlugin):
         self.register_listener("album_matched", self.on_album_matched)
         # After import_task_files, where other plugins (scrub) may still strip a file's tags
         self.register_listener("album_imported", self.on_album_imported)
+        self.register_listener("import", self.on_import_end)
         self.register_listener("before_choose_candidate", self.before_choose_candidate_event)
 
         if self.config["fetch_art"]:
@@ -549,6 +554,15 @@ class Audible(MetadataSourcePlugin):
             original = self.original_tags.pop(item.path, None)
             if original and not applied:
                 item.update(original)
+        if applied:
+            try:
+                self.merge_before_import(session, task)
+            except Exception as e:
+                detail = e if isinstance(e, chapter_marks.ChapterError) else repr(e)
+                self._log.warning(
+                    "The files of '{}' could not be joined before the import: {}", task.match.info.album, detail
+                )
+                self._log.debug("Joining failed", exc_info=True)
 
     def get_album_from_yaml_metadata(self, data, items) -> AlbumInfo:
         """Returns an `AlbumInfo` object by populating it with details from metadata.yml"""
@@ -843,10 +857,142 @@ class Audible(MetadataSourcePlugin):
         except Exception:
             self._log.warning(f"No chapter marks written for '{album.album}'", exc_info=True)
 
+    def merge_before_import(self, session, task) -> None:
+        """
+        Joins the files of a book that is about to be imported, so that it reaches the library as one file.
+
+        The joined file is written beside the files it is made from and takes their place in the
+        import. Nothing has been moved or copied at this point, so the library never holds the
+        separate files, which matters when another program picks up whatever appears there.
+        """
+        match = task.match
+        wanted = self.config["chapter_marks"] and self.config["merge_files"] and session.config["write"].get(bool)
+        moving = session.config["move"].get(bool)
+        if not wanted or not (moving or session.config["copy"].get(bool)):
+            return
+        if match.info.data_source not in (self.data_source, *OTHER_DATA_SOURCES, YAML_DATA_SOURCE):
+            return
+        if len(match.mapping) < 2 or match.extra_items or match.extra_tracks:
+            return
+        items = os_sorted(match.mapping, key=lambda i: util.bytestring_path(i.path))
+        items.sort(key=lambda i: (match.mapping[i].medium or 0, match.mapping[i].index or 0))
+        paths = [os.fsdecode(i.path) for i in items]
+        extensions = {chapter_marks.extension(path) for path in paths}
+        if len(extensions) != 1 or next(iter(extensions)) not in chapter_marks.SUPPORTED_EXTENSIONS:
+            return
+        library_dir = os.path.join(os.fsdecode(session.lib.directory), "")
+        ffmpeg = chapter_marks.find_tool(self.config["ffmpeg"].as_str())
+        if not ffmpeg or any(path.startswith(library_dir) for path in paths):
+            return  # left to add_chapter_marks, which joins a book that is already in the library
+
+        folder = os.path.dirname(paths[0])
+        if not os.access(folder, os.W_OK):
+            folder = self.work_directory(session.lib)
+            if not folder:
+                return
+        merged = os.path.join(folder, f".beets-joined-{os.getpid()}-{len(self.early_merges)}{extensions.pop()}")
+
+        lengths_ms = [round((i.length or 0) * 1000) for i in items]
+        titles = [i.title or pathlib.Path(path).stem for i, path in zip(items, paths, strict=True)]
+        book = self.book_chapters.get(match.info.album_id)
+        marks, how = chapter_marks.choose_marks(
+            book.chapters if book else [], lengths_ms, titles, book.runtime_length_ms if book else 0
+        )
+        self._log.info("Joining the {} files of '{}' into one", len(items), match.info.album)
+        try:
+            chapter_marks.merge_files(ffmpeg, paths, merged)
+            merged_ms = round(mediafile.MediaFile(merged).length * 1000)
+            total_ms = sum(lengths_ms)
+            if not chapter_marks.lengths_agree(
+                merged_ms, total_ms, chapter_marks.MERGE_TOLERANCE_RATIO, chapter_marks.MERGE_TOLERANCE_FLOOR_MS
+            ):
+                raise chapter_marks.ChapterError(
+                    f"joining its {len(items)} files gave {merged_ms / 60000:.1f} min of audio instead of "
+                    f"{total_ms / 60000:.1f} min, so they were left as they are"
+                )
+            if marks:
+                chapter_marks.write_marks(merged, marks, merged_ms, ffmpeg)
+            self.write_tags(items[0], merged)
+            images = mediafile.MediaFile(paths[0]).images
+            if images:
+                merged_file = mediafile.MediaFile(merged)
+                merged_file.images = images
+                merged_file.save()
+            merged_item = library.Item.from_path(util.bytestring_path(merged))
+        except Exception:
+            with suppress(OSError):
+                os.remove(merged)
+            raise
+
+        track = copy.copy(match.mapping[items[0]])
+        track.title = match.info.album
+        track.index = track.medium = track.medium_index = track.medium_total = 1
+        track.length = merged_ms / 1000
+        match.mapping = {merged_item: track}
+        match.info.tracks = [track]
+        task.items = [merged_item]
+        self.early_merges[task] = {
+            "merged": merged,
+            "sources": paths,
+            "remove_sources": moving or session.config["delete"].get(bool),
+            "toppath": task.toppath,
+            "marks": marks,
+            "how": how,
+        }
+
+    def finish_early_merge(self, lib, album, item, merge) -> None:
+        """Clears up after a book that was joined before its import, and makes sure its marks are still there."""
+        with suppress(OSError):
+            os.remove(merge["merged"])  # still there if the import copied it
+        if merge["remove_sources"]:
+            for path in merge["sources"]:
+                with suppress(OSError):
+                    os.remove(path)
+            if merge["toppath"]:
+                with suppress(OSError):
+                    util.prune_dirs(
+                        os.path.dirname(merge["sources"][0]),
+                        merge["toppath"],
+                        clutter=beets_config["clutter"].as_str_seq(),
+                    )
+
+        marks = merge["marks"]
+        if not marks:
+            self._log.info(f"No chapter marks written for '{album.album}': {merge['how']}")
+            return
+        path = os.fsdecode(item.path)
+        if not os.path.isfile(path):
+            self._log.warning(
+                f"The chapter marks of '{album.album}' could not be checked: {path} is no longer where it was "
+                "imported to"
+            )
+            return
+        ffmpeg = chapter_marks.find_tool(self.config["ffmpeg"].as_str())
+        if chapter_marks.count_marks(path, chapter_marks.find_tool(ffmpeg or "", "ffprobe")) != len(marks):
+            # Something that rewrites tags during the import, such as the scrub plugin, took them out again
+            self.mark_file(item, marks, ffmpeg, self.work_directory(lib))
+        self._log.info(f"Wrote {len(marks)} chapter marks into '{album.album}' ({merge['how']})")
+
+    def on_import_end(self, lib, paths) -> None:
+        """Removes what is left of the books that were joined but not imported after all."""
+        for merge in (*self.early_merges.values(), *self.joined_albums.values()):
+            with suppress(OSError):
+                os.remove(merge["merged"])
+        self.early_merges.clear()
+        self.joined_albums.clear()
+        workdir = os.path.join(os.path.dirname(os.path.abspath(os.fsdecode(lib.directory))), WORK_DIRECTORY_NAME)
+        with suppress(OSError):
+            os.rmdir(workdir)
+
     def add_chapter_marks(self, lib, album) -> None:
         items = os_sorted(album.items(), key=lambda i: util.bytestring_path(i.path))
         items.sort(key=lambda i: (i.disc or 0, i.track or 0))
         if not items or items[0].get("data_source") not in (self.data_source, *OTHER_DATA_SOURCES, YAML_DATA_SOURCE):
+            return
+
+        early = self.joined_albums.pop(album.id, None)
+        if early and len(items) == 1:
+            self.finish_early_merge(lib, album, items[0], early)
             return
 
         extensions = {chapter_marks.extension(i.path) for i in items}
@@ -877,13 +1023,7 @@ class Audible(MetadataSourcePlugin):
         marks, how = chapter_marks.choose_marks(
             book.chapters if book else [], lengths_ms, titles, book.runtime_length_ms if book else 0
         )
-        workdir = self.work_directory(lib)
-        try:
-            self.write_chapter_marks(lib, album, items, marks, how, sum(lengths_ms), ffmpeg, workdir)
-        finally:
-            if workdir:
-                with suppress(OSError):
-                    os.rmdir(workdir)
+        self.write_chapter_marks(lib, album, items, marks, how, sum(lengths_ms), ffmpeg, self.work_directory(lib))
 
     def work_directory(self, lib) -> str | None:
         """
@@ -893,7 +1033,7 @@ class Audible(MetadataSourcePlugin):
         folder may move them away before they are finished.
         """
         library_dir = os.path.abspath(os.fsdecode(lib.directory))
-        workdir = os.path.join(os.path.dirname(library_dir), ".beets-audiobooks-work")
+        workdir = os.path.join(os.path.dirname(library_dir), WORK_DIRECTORY_NAME)
         try:
             os.makedirs(workdir, exist_ok=True)
             # A finished file is renamed into the library, which only works within one filesystem
@@ -1096,6 +1236,8 @@ class Audible(MetadataSourcePlugin):
         return util.bytestring_path(fh.name)
 
     def on_import_task_files(self, task, session) -> None:
+        if task in self.early_merges:
+            self.joined_albums[task.album.id] = self.early_merges.pop(task)
         self.write_book_description_and_narrator(task.imported_items())
         if self.config["fetch_art"] and task in self.cover_art:
             cover_path = self.cover_art.pop(task)
