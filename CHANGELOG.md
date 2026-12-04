@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.6 (2026-12-04)
+
+### Fix
+
+- When the AI model's API cannot be reached, the import log now says what stopped the connection (name lookup, timeout, certificate, proxy) instead of only "Connection error."
+
 ## v2.0.5 (2026-12-04)
 
 ### Fix

@@ -172,6 +172,17 @@ class BookIdentifier:
         except anthropic.NotFoundError:
             self._disable(f"the model {self.model!r} does not exist")
             return None
+        except anthropic.APIConnectionError as e:
+            # The SDK only says "Connection error."; what stopped the connection is in the cause
+            cause = e.__cause__
+            while cause is not None and cause.__cause__ is not None:
+                cause = cause.__cause__
+            if self.log:
+                self.log.warning(
+                    "AI matching failed for this book: api.anthropic.com could not be reached ({})",
+                    f"{type(cause).__name__}: {cause}" if cause else e,
+                )
+            return None
         except anthropic.APIError as e:
             # Rate limits, overload and network trouble have already been retried by the SDK
             if self.log:
