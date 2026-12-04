@@ -57,11 +57,11 @@ To run from source, see [development setup](development.md)
        us # the region from which to obtain metadata can be omitted, by default it is "us"
        # pick one of the available values: au, ca, de, es, fr, in, it, jp, us, uk
        # the region value can be set for each book individually during import/re-import
+       # also it is automatically derived from 'WOAF' (WWWAUDIOFILE) tag
+       # which may contain a URL such as 'https://www.audible.com/pd/ASINSTRING' or 'audible.com'
      source:
        audible # where book details and chapters come from: "audible" (default) asks Audible directly,
        # "audnex" goes through the Audnex API as versions up to 1.7.1 did
-       # also it is automatically derived from 'WOAF' (WWWAUDIOFILE) tag
-       # which may contain a URL such as 'https://www.audible.com/pd/ASINSTRING' or 'audible.com'
 
    scrub:
      auto: yes # optional, enabling this is personal preference
