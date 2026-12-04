@@ -4,6 +4,7 @@
 
 ### Fix
 
+- AI matching no longer fails with "Connection error." on machines that have an older `brotli` package installed. The API answered in Brotli, which the SDK's HTTP library could not decode with that package (`process() takes no keyword arguments`); the plugin now asks for gzip instead.
 - When the AI model's API cannot be reached, the import log now says what stopped the connection (name lookup, timeout, certificate, proxy) instead of only "Connection error."
 
 ## v2.0.5 (2026-12-04)

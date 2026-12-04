@@ -119,7 +119,12 @@ class BookIdentifier:
                     "Install it with: pip install 'beets-audiobooks[ai]'"
                 )
                 return None
-            self._client = anthropic.Anthropic(api_key=self.api_key, timeout=60.0)
+            # Brotli is left out of what the API may answer in: with an older `brotli` package
+            # installed, the SDK's HTTP library fails to decode every such response, which
+            # surfaces as "Connection error."
+            self._client = anthropic.Anthropic(
+                api_key=self.api_key, timeout=60.0, default_headers={"Accept-Encoding": "gzip, deflate"}
+            )
         return self._client
 
     def _disable(self, reason: str) -> None:
