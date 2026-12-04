@@ -853,6 +853,14 @@ class Audible(MetadataSourcePlugin):
             self._log.info(f"No chapter marks written for '{album.album}': its files are not all MP3, Opus or M4B")
             return
 
+        gone = [i for i in items if not os.path.isfile(util.syspath(i.path))]
+        if gone:
+            self._log.warning(
+                f"No chapter marks written for '{album.album}': {util.displayable_path(gone[0].path)} is no longer "
+                "where it was imported to. Is something else moving files out of the library folder?"
+            )
+            return
+
         book = self.chapters_for(album, items[0])
         lengths_ms = [round((i.length or 0) * 1000) for i in items]
         titles = [i.title or pathlib.Path(os.fsdecode(i.path)).stem for i in items]
@@ -861,7 +869,6 @@ class Audible(MetadataSourcePlugin):
         )
         ffmpeg = chapter_marks.find_tool(self.config["ffmpeg"].as_str())
 
-        book_file = items[0]
         if len(items) > 1:
             if not self.config["merge_files"]:
                 return
@@ -872,35 +879,47 @@ class Audible(MetadataSourcePlugin):
             if not ffmpeg:
                 self._log.warning(f"ffmpeg was not found, so the files of '{album.album}' were not joined into one")
                 return
-            book_file = self.merge_book(album, items, sum(lengths_ms), ffmpeg)
+            # The marks go into the joined file before it takes its place in the library
+            self.merge_book(album, items, sum(lengths_ms), ffmpeg, marks)
+        elif marks:
+            self.mark_file(items[0], marks, ffmpeg)
 
-        if not marks:
+        if marks:
+            self._log.info(f"Wrote {len(marks)} chapter marks into '{album.album}' ({how})")
+        else:
             self._log.info(f"No chapter marks written for '{album.album}': {how}")
-            return
 
-        path = os.fsdecode(book_file.path)
-        is_mp4 = chapter_marks.extension(path) in chapter_marks.MP4_EXTENSIONS
-        images = mediafile.MediaFile(path).images if is_mp4 else None
-        chapter_marks.write_marks(path, marks, round((book_file.length or 0) * 1000), ffmpeg)
-        if is_mp4:
-            # Rewriting an MP4 keeps only the tags ffmpeg knows about
-            self.write_tags(book_file)
-            rewritten = mediafile.MediaFile(path)
-            if images and not rewritten.images:
-                rewritten.images = images
-                rewritten.save()
-        book_file.mtime = book_file.current_mtime()
-        book_file.store()
-        self._log.info(f"Wrote {len(marks)} chapter marks into '{album.album}' ({how})")
+    def mark_file(self, item, marks, ffmpeg) -> None:
+        """Writes chapter marks into the file of `item`."""
+        path = os.fsdecode(item.path)
+        images = None
+        finish = None
+        if chapter_marks.extension(path) in chapter_marks.MP4_EXTENSIONS:
+            images = mediafile.MediaFile(path).images
 
-    def write_tags(self, item) -> None:
-        """Writes an item's tags from inside one of this plugin's own event handlers."""
+            def finish(rewritten: str) -> None:
+                # Rewriting an MP4 keeps only the tags ffmpeg knows about. The rest are put back
+                # before the rewritten file takes the place of the original, so that the file in
+                # the library changes once and is complete when it does.
+                self.write_tags(item, rewritten)
+                copy = mediafile.MediaFile(rewritten)
+                if images and not copy.images:
+                    copy.images = images
+                    copy.save()
+
+        chapter_marks.write_marks(path, marks, round((item.length or 0) * 1000), ffmpeg, before_replace=finish)
+        with suppress(OSError):
+            item.mtime = item.current_mtime()
+        item.store()
+
+    def write_tags(self, item, path: str | None = None) -> None:
+        """Writes an item's tags, to another file than its own if `path` is given, from inside an event handler."""
         # Beets raises this plugin's log level while a handler runs and refuses to start another
         # of its handlers ("write") in that state
         level = self._log.level
         self._log.setLevel(logging.NOTSET)
         try:
-            item.write()
+            item.write(path=util.bytestring_path(path) if path else None)
         finally:
             self._log.setLevel(level)
 
@@ -918,7 +937,7 @@ class Audible(MetadataSourcePlugin):
             self._log.debug(f"Could not fetch chapters for {asin}", exc_info=True)
             return None
 
-    def merge_book(self, album, items, total_ms: int, ffmpeg: str):
+    def merge_book(self, album, items, total_ms: int, ffmpeg: str, marks=()):
         """Joins a book's files in the library into one, which replaces them, and returns its item."""
         first = items[0]
         first_path = os.fsdecode(first.path)
@@ -953,6 +972,8 @@ class Audible(MetadataSourcePlugin):
                 merged_file.save()
             for field in ("length", "bitrate", "samplerate", "bitdepth", "channels", "format"):
                 first[field] = getattr(merged_file, field, None) or first.get(field)
+            if marks:
+                self.mark_file(first, list(marks), ffmpeg)
             first.mtime = first.current_mtime()
             first.store()
         except Exception:

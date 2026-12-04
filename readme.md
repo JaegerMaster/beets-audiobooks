@@ -217,6 +217,8 @@ Every book imported through this plugin ends up as one file with its chapter mar
 
 Books imported in place (with neither `copy` nor `move`) are not joined, since their files are yours rather than the library's. Set `chapter_marks: false` to turn all of this off.
 
+If another program watches your library folder and moves books on from it, give it a delay of a minute or more before it acts on a file, or point Beets' `directory` at the final destination instead. The plugin works on a book for a few seconds after Beets has put it in the library, longer for a large M4B or a book in many files. It keeps the files' modification times fresh while it does, which is enough for watchers that wait for files to settle, but a watcher that acts the moment a file appears will take the book before its chapter marks are written. The import log then says the file was moved away; re-import the book from where it went.
+
 If you use the `scrub` plugin, note that `beet scrub` run by hand removes the chapter marks of MP3 and Opus files along with every other tag. Scrubbing during import is fine: the marks are written after it.
 
 ## Importing non-Audible content

@@ -213,6 +213,55 @@ def test_files_are_joined_end_to_end_without_their_old_tags(tmp_path, name, code
     assert not any(title)
 
 
+@needs_ffmpeg
+def test_an_m4b_is_finished_as_a_copy_and_only_then_takes_the_originals_place(tmp_path):
+    # Something watching the folder must never find the file marked but not yet finished
+    path = make_audio(tmp_path / "book.m4b", 8, ["-c:a", "aac", "-b:a", "32k"])
+    seen = {}
+
+    def finish(copy):
+        seen["copy_marks"] = chapters.count_marks(copy, shutil.which("ffprobe"))
+        seen["original_marks"] = chapters.count_marks(path, shutil.which("ffprobe"))
+        seen["copy_is_separate"] = copy != path
+
+    chapters.write_marks(path, MARKS, 8000, FFMPEG, before_replace=finish)
+
+    assert seen == {"copy_marks": 3, "original_marks": 0, "copy_is_separate": True}
+    assert chapters.count_marks(path, shutil.which("ffprobe")) == 3
+    assert [p.name for p in tmp_path.iterdir()] == ["book.m4b"]
+
+
+@needs_ffmpeg
+def test_an_m4b_moved_away_mid_way_is_not_put_back_as_a_second_copy(tmp_path):
+    path = make_audio(tmp_path / "book.m4b", 8, ["-c:a", "aac", "-b:a", "32k"])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    def watcher_takes_the_file(copy):
+        shutil.move(path, elsewhere / "book.m4b")
+
+    with pytest.raises(chapters.ChapterError, match="moved away"):
+        chapters.write_marks(path, MARKS, 8000, FFMPEG, before_replace=watcher_takes_the_file)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["elsewhere"]
+
+
+def test_files_being_worked_on_are_kept_looking_unfinished(tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setattr(chapters, "KEEP_FRESH_INTERVAL_SEC", 0.02)
+    book = tmp_path / "book.mp3"
+    book.write_bytes(b"audio")
+    os.utime(book, (1_000_000, 1_000_000))
+
+    with chapters.kept_fresh([str(book), str(tmp_path / "already gone.mp3")]):
+        time.sleep(0.2)
+
+    assert book.stat().st_mtime > 1_000_000
+    assert book.read_bytes() == b"audio"
+
+
 def test_an_unsupported_format_is_refused(tmp_path):
     with pytest.raises(chapters.ChapterError):
         chapters.write_marks(str(tmp_path / "book.flac"), MARKS, 8000, FFMPEG)

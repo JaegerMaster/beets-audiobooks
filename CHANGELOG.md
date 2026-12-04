@@ -7,6 +7,7 @@
 - A book whose ASIN is in its tags or file names is now looked up in the region that actually sells it. Audible answers for a book it does not sell in a region with an empty product, which was taken for the book and made automatic matching fail with `KeyError: 'title'`.
 - A candidate whose runtime is clearly not the length of the files is no longer scored as if it were. Its tracks keep the catalogue's length, so Beets penalises the difference and shows it at the prompt, instead of ranking a shorter or longer edition first on the strength of its title.
 - A debug log line about searches could raise a logging error instead of being printed.
+- Chapter marks and folder watchers: a book in the library now changes once and is complete when it does. An M4B's tags are restored on the marked copy before it replaces the original, a joined book gets its marks before it takes its place, and files being joined or rewritten are touched every second so that a watcher waiting for them to stop changing leaves them alone. A file that is moved away mid-way is reported as such, and no second copy is left behind.
 
 ## v2.0.0 (2026-12-04)
 

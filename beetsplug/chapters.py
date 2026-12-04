@@ -11,6 +11,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 from mutagen.id3 import CHAP, CTOC, ID3, TIT2, CTOCFlags, ID3NoHeaderError
@@ -112,6 +114,35 @@ def choose_marks(chapters, file_lengths_ms: list[int], file_titles: list[str], r
 
 # ------------------------------ joining files ------------------------------ #
 
+# How often a file being worked on is touched, in seconds
+KEEP_FRESH_INTERVAL_SEC = 1.0
+
+
+@contextmanager
+def kept_fresh(paths: list[str]):
+    """
+    Keeps touching files for as long as the block runs.
+
+    Joining or rewriting a long book takes a while, and all that time the files it is made from
+    sit in the library unchanged. To a folder watcher that waits for files to stop changing they
+    look finished, and it may move them away mid-way. A fresh modification time says they are not.
+    """
+    done = threading.Event()
+
+    def touch():
+        while not done.wait(KEEP_FRESH_INTERVAL_SEC):
+            for path in paths:
+                with suppress(OSError):
+                    os.utime(path)
+
+    thread = threading.Thread(target=touch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
 
 def find_tool(configured: str, name: str = "ffmpeg") -> str | None:
     """The path of ffmpeg (or a tool installed beside it), or None if it is not installed."""
@@ -138,7 +169,8 @@ def merge_files(ffmpeg: str, paths: list[str], destination: str) -> None:
     try:
         source = ["-f", "concat", "-safe", "0", "-i", listing.name]
         output = ["-map", "0:a", "-c", "copy", "-map_metadata", "-1", destination]
-        _run([ffmpeg, "-y", "-nostdin", "-loglevel", "error", *source, *output])
+        with kept_fresh(paths):
+            _run([ffmpeg, "-y", "-nostdin", "-loglevel", "error", *source, *output])
     finally:
         os.remove(listing.name)
 
@@ -146,21 +178,33 @@ def merge_files(ffmpeg: str, paths: list[str], destination: str) -> None:
 # ------------------------------ writing marks ------------------------------ #
 
 
-def write_marks(path: str, marks: list[Mark], total_ms: int, ffmpeg: str | None = None) -> None:
-    """Replaces whatever chapter marks `path` has with `marks`."""
+def write_marks(path: str, marks: list[Mark], total_ms: int, ffmpeg: str | None = None, before_replace=None) -> None:
+    """
+    Replaces whatever chapter marks `path` has with `marks`.
+
+    An MP4 cannot be marked in place: a marked copy is written beside it and takes its place.
+    `before_replace`, if given, is called with that copy's path first, so that everything else
+    the file needs can be done to the copy. The file at `path` then changes once, and is
+    complete when it does, which matters when something else is watching the folder.
+    """
     ext = extension(path)
+    ffprobe = find_tool(ffmpeg or "", "ffprobe")
     if ext in MP3_EXTENSIONS:
         _write_mp3(path, marks, total_ms)
+        _check_written(path, marks, ffprobe)
     elif ext in OPUS_EXTENSIONS:
         _write_opus(path, marks)
+        _check_written(path, marks, ffprobe)
     elif ext in MP4_EXTENSIONS:
         if not ffmpeg:
             raise ChapterError("ffmpeg is needed to write chapter marks into this format")
-        _write_mp4(path, marks, total_ms, ffmpeg)
+        _write_mp4(path, marks, total_ms, ffmpeg, ffprobe, before_replace)
     else:
         raise ChapterError(f"chapter marks are not supported for {ext or 'this'} files")
 
-    written = count_marks(path, find_tool(ffmpeg or "", "ffprobe"))
+
+def _check_written(path: str, marks: list[Mark], ffprobe: str | None) -> None:
+    written = count_marks(path, ffprobe)
     if written is not None and written != len(marks):
         raise ChapterError(f"wrote {len(marks)} chapter marks but the file reports {written}")
 
@@ -229,7 +273,7 @@ def _escape_ffmetadata(value: str) -> str:
     return re.sub(r"([=;#\\\n])", r"\\\1", value)
 
 
-def _write_mp4(path: str, marks: list[Mark], total_ms: int, ffmpeg: str) -> None:
+def _write_mp4(path: str, marks: list[Mark], total_ms: int, ffmpeg: str, ffprobe: str | None, before_replace) -> None:
     lines = [";FFMETADATA1"]
     for mark, end in zip(marks, _ends(marks, total_ms), strict=True):
         lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={mark.start_ms}", f"END={end}"]
@@ -243,7 +287,14 @@ def _write_mp4(path: str, marks: list[Mark], total_ms: int, ffmpeg: str) -> None
         # Audio and cover only: an existing chapter track would otherwise be copied alongside the new one
         streams = ["-map", "0:a", "-map", "0:v?", "-map_metadata", "0", "-map_chapters", "1", "-c", "copy"]
         command = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", path, "-i", metadata.name, *streams]
-        _run([*command, "-movflags", "+faststart", rewritten])
+        with kept_fresh([path]):
+            _run([*command, "-movflags", "+faststart", rewritten])
+            _check_written(rewritten, marks, ffprobe)
+            if before_replace:
+                before_replace(rewritten)
+        if not os.path.exists(path):
+            # Putting the marked copy there now would leave two copies of the book in two places
+            raise ChapterError(f"{path} was moved away while its chapter marks were being written")
         os.replace(rewritten, path)
     finally:
         os.remove(metadata.name)
