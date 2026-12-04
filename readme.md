@@ -62,6 +62,10 @@ To run from source, see [development setup](development.md)
      source:
        audible # where book details and chapters come from: "audible" (default) asks Audible directly,
        # "audnex" goes through the Audnex API as versions up to 1.7.1 did
+     auto_match: true # identify books from file and folder names and total length before matching, see "Automatic matching"
+     ai_match: true # let an AI model decipher the names plain matching cannot. Only active once an API key is set
+     ai_api_key: sk-ant-... # optional, the ANTHROPIC_API_KEY environment variable works too
+     ai_model: claude-haiku-5-5 # the model asked
 
    scrub:
      auto: yes # optional, enabling this is personal preference
@@ -115,6 +119,31 @@ To run from source, see [development setup](development.md)
 4. Spin up the container: `docker-compose up -d`
 5. Update the config in `config/config.yaml` as described above.
 6. In the docker container, run the `beet --version` command and verify that the audible plugin appears in the list of plugins.
+
+## Automatic matching
+
+Beets decides whether to tag a book without asking by comparing the files' existing tags with what it found. Audiobook files are often untagged or badly tagged, so a correct match scores poorly and you get asked about every book.
+
+With `auto_match` on (the default), the plugin works out which book a folder is before Beets compares anything:
+
+1. **An ASIN in a file name, folder name or tag** (`The Noise of War [B07X1MD5ZG]`) is looked up directly.
+2. **Names are cleaned up and searched several ways.** Underscores and dots become spaces, and bitrates, years, `(Unabridged)`, disc numbers and the like are dropped. Tags are searched as title and author; a folder name is searched whole and as `Author - Title` both ways round.
+3. **The total length of the files is compared with Audible's runtime.** A book is only accepted when its title is in the names or tags *and* its length is within about 0.7% (at least two and a half minutes) of the files. This is what tells an abridgement, a translation or another narrator's recording apart.
+4. **If that settles nothing and an Anthropic API key is set, an AI model is asked.** It is sent the file and folder names, the tags, the total length and the books Audible returned, and nothing else. It either picks one of those books or suggests what to search for. Its pick is only used if it is a book Audible returned, it is sure, and the length matches.
+
+A book identified this way is applied without a prompt, exactly as a strong match normally is. Anything left undecided goes through Beets' usual flow, so `beet import -q` tags what is certain and skips the rest for later. Run with `-v` to see why each folder was or was not identified.
+
+Files whose length is unknown, and one part of a book split across several folders, are never matched automatically.
+
+### Setting up the AI step
+
+```sh
+pip install "beets-audible[ai]"
+```
+
+Then set `ai_api_key` in the plugin's config or export `ANTHROPIC_API_KEY`. Without a key, or with `ai_match: false`, steps 1 to 3 still run.
+
+Only folders that steps 1 to 3 could not settle are sent, each at most twice, and every answer is remembered in `audible_ai_cache.json` next to your Beets config, so importing the same folder again costs nothing. The default model is the smallest current model; change it with `ai_model`.
 
 ## Usage
 

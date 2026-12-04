@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 
 import mediafile
 import yaml
+from beets import config as beets_config
 from beets import importer, ui, util
 from beets.autotag.distance import distance
 from beets.autotag.hooks import AlbumInfo, TrackInfo
@@ -17,16 +18,28 @@ from beets.util import PromptChoice, get_most_common_tags
 from beets.util.color import colorize
 from natsort import os_sorted
 
+from .ai import DEFAULT_MODEL, BookIdentifier
 from .api import (
     AUDIBLE_REGIONS,
     METADATA_SOURCES,
     get_audible_album_region,
     get_audible_album_url,
+    get_audible_product,
     get_book_info,
     make_request,
     search_audible,
+    search_audible_products,
 )
 from .goodreads import get_original_date
+from .matching import Candidate, Evidence, Verdict, accept_ai_choice, build_queries, duration_fit, find_asin, judge
+
+# Fields of the files that an automatic match fills in ahead of Beets' own comparison
+AUTO_MATCH_FIELDS = ("album", "artist", "albumartist", "year", "title", "track")
+# The most Audible searches made for one folder before giving up or asking the model
+MAX_SEARCHES = 6
+# How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
+CHAPTER_ALIGNMENT_GRACE_SEC = 5
+CHAPTER_ALIGNMENT_RATIO = 0.03
 
 
 class Audible(MetadataSourcePlugin):
@@ -48,9 +61,14 @@ class Audible(MetadataSourcePlugin):
                 "goodreads_apikey": None,
                 "region": "us",
                 "source": "audible",
+                "auto_match": True,
+                "ai_match": True,
+                "ai_api_key": None,
+                "ai_model": DEFAULT_MODEL,
             }
         )
         self.config["goodreads_apikey"].redact = True
+        self.config["ai_api_key"].redact = True
         # Check that a 'region' value in the config is one of the provided choices
         self.config["region"].as_choice(AUDIBLE_REGIONS)
         self.config["source"].as_choice(METADATA_SOURCES)
@@ -59,6 +77,14 @@ class Audible(MetadataSourcePlugin):
         # stores paths of downloaded cover art to be used during import
         self.cover_art = {}
 
+        # Books identified before Beets' own lookup, by the paths of their files
+        self.auto_matches = {}
+        # What the files' tags were before an automatic match filled them in
+        self.original_tags = {}
+        self._identifier = None
+
+        self.register_listener("import_task_start", self.on_import_task_start)
+        self.register_listener("import_task_choice", self.on_import_task_choice)
         self.register_listener("write", self.on_write)
         self.register_listener("import_task_files", self.on_import_task_files)
         self.register_listener("album_matched", self.on_album_matched)
@@ -143,6 +169,11 @@ class Audible(MetadataSourcePlugin):
                 self._log.error("Error while reading data from metadata.yml", exc_info=True)
                 return []
 
+        auto_match = self.auto_matches.get(_task_key(items))
+        if auto_match is not None and (album, artist) == (auto_match.album, auto_match.artist):
+            # The book was identified before the lookup and nobody has asked for a different search
+            return [auto_match]
+
         if not album and not artist:
             folder_name = folder_path.name
             self._log.warning(
@@ -199,13 +230,13 @@ class Audible(MetadataSourcePlugin):
                 )
         return albums
 
-    def maybe_align_tracks_with_items(self, album_info, items, *, is_likely_match=True) -> int | None:
+    def maybe_align_tracks_with_items(self, album_info, items, *, is_likely_match=True, force=False) -> int | None:
         """Override chapter data from Audible with the current file list when needed."""
         if not is_likely_match or not items or not album_info.tracks:
             return None
 
         is_chapterized = len(album_info.tracks) == len(items)
-        if self.config["match_chapters"] and is_chapterized:
+        if self.config["match_chapters"] and is_chapterized and not force:
             return None
 
         chapter_count_from_audible = len(album_info.tracks)
@@ -223,10 +254,179 @@ class Audible(MetadataSourcePlugin):
         # I was noticing inaccurate sorting if using str to convert paths to strings
         naturally_sorted_items = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
         album_info.tracks = [
-            TrackInfo(**common_track_attributes, title=item.title, length=item.length, index=i + 1)
+            TrackInfo(
+                **common_track_attributes,
+                # Untagged files have no title of their own: the file name is the best there is
+                title=item.title or pathlib.Path(item.path.decode(errors="replace")).stem,
+                length=item.length,
+                index=i + 1,
+            )
             for i, item in enumerate(naturally_sorted_items)
         ]
         return chapter_count_from_audible
+
+    # ------------------------------ automatic matching ------------------------------ #
+
+    def on_import_task_start(self, session, task) -> None:
+        """
+        Works out which book a folder is before Beets looks anything up.
+
+        Beets scores a candidate by how much it differs from the files' current tags, so a folder
+        with empty or mangled tags never scores well, whatever is found for it. When the book can
+        be identified with confidence from other evidence (the names, the total length), the tags
+        Beets compares on are filled in first, in memory only. The match then scores as what it is:
+        the same book. Nothing is written to the files unless the match is applied.
+        """
+        if not self.config["auto_match"] or not getattr(task, "is_album", False) or not task.items:
+            return
+        items = task.items
+        if (pathlib.Path(items[0].path.decode()).parent / "metadata.yml").is_file():
+            return
+        try:
+            evidence = gather_evidence(items)
+            region = get_item_region(items[0]) or self.config["region"].get()
+            verdict = self.identify_book(evidence, region)
+            if not verdict.confident:
+                self._log.info(f"Could not identify '{evidence.folder}' automatically: {verdict.reason}")
+                return
+            album_info = self.get_album_info(verdict.asin, region)
+        except Exception:
+            self._log.warning("Automatic matching failed, falling back to a normal search", exc_info=True)
+            return
+        self._log.info(
+            f"Identified '{evidence.folder}' as '{album_info.album}' by {album_info.artist} "
+            f"[{album_info.album_id}]: {verdict.reason}"
+        )
+        self.apply_auto_match(items, album_info)
+
+    def identify_book(self, evidence: Evidence, region: str) -> Verdict:
+        """Finds the one Audible book a folder is, or says why it could not be settled."""
+        candidates: dict[str, Candidate] = {}
+
+        asin = find_asin(evidence.texts())
+        if asin:
+            with suppress(Exception):
+                book = Candidate.from_audible_product(get_audible_product(asin, region))
+                candidates[book.asin] = book
+                fit = duration_fit(evidence.duration_sec, book.runtime_min)
+                if fit != "mismatch":
+                    return Verdict(asin=book.asin, reason=f"the ASIN is in the file names or tags (length: {fit})")
+
+        verdict = Verdict(reason="Audible's search returned nothing for the file names or tags")
+        for search in build_queries(evidence)[:MAX_SEARCHES]:
+            if self.search_candidates(search, region, candidates):
+                verdict = judge(list(candidates.values()), evidence)
+                if verdict.confident:
+                    return verdict
+
+        identifier = self.get_identifier()
+        if identifier is None:
+            return verdict
+        ranked = rank_by_duration(candidates.values(), evidence)
+        answer = identifier.identify(evidence, ranked)
+        if answer is None:
+            return verdict
+        self._log.debug(f"Model's reading of '{evidence.folder}': {answer.to_dict()}")
+        verdict = accept_ai_choice(answer.chosen_asin, answer.confidence, ranked, evidence)
+        if verdict.confident:
+            return verdict
+
+        # The model could not pick, but it may have read the name well enough to search with
+        searches = []
+        if answer.title:
+            searches.append(
+                {"title": answer.title, "author": answer.author} if answer.author else {"title": answer.title}
+            )
+        searches += [{"keywords": q} for q in answer.search_queries]
+        found_more = False
+        for search in searches[:4]:
+            found_more = self.search_candidates(search, region, candidates) or found_more
+        if not found_more:
+            return verdict
+        if answer.title:
+            # The deciphered title can be checked against the new results like any tag
+            deciphered = Evidence(album=answer.title, artist=answer.author, duration_sec=evidence.duration_sec)
+            checked = judge(list(candidates.values()), deciphered)
+            if checked.confident:
+                return Verdict(
+                    asin=checked.asin, reason=f"the model read the name as '{answer.title}'; {checked.reason}"
+                )
+        ranked = rank_by_duration(candidates.values(), evidence)
+        answer = identifier.identify(evidence, ranked)
+        if answer is None:
+            return verdict
+        return accept_ai_choice(answer.chosen_asin, answer.confidence, ranked, evidence)
+
+    def search_candidates(self, search: dict, region: str, candidates: dict) -> bool:
+        """Runs one Audible search and adds its released books to `candidates`. Returns whether any were new."""
+        try:
+            products = search_audible_products(search, region).get("products") or []
+        except Exception:
+            self._log.debug(f"Audible search failed for {search}", exc_info=True)
+            return False
+        today = datetime.datetime.now().strftime("%Y-%m-%d")
+        added = False
+        for product in products:
+            if (product.get("release_date") or "") > today or not product.get("title"):
+                continue
+            if product["asin"] not in candidates:
+                candidates[product["asin"]] = Candidate.from_audible_product(product)
+                added = True
+        self._log.debug(f"Audible search {search} returned {len(products)} books")
+        return added
+
+    def get_identifier(self) -> BookIdentifier | None:
+        """The AI identifier, or None when it is switched off or cannot run."""
+        if not self.config["ai_match"]:
+            return None
+        if self._identifier is None:
+            self._identifier = BookIdentifier(
+                api_key=self.config["ai_api_key"].get(),
+                model=self.config["ai_model"].as_str(),
+                cache_path=os.path.join(beets_config.config_dir(), "audible_ai_cache.json"),
+                log=self._log,
+            )
+        return self._identifier if self._identifier.available else None
+
+    def apply_auto_match(self, items, album_info) -> None:
+        """Fills in the tags Beets compares on, so that an identified book scores as a match."""
+        ordered = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        tracks = album_info.tracks
+        chapterized = (
+            self.config["match_chapters"]
+            and len(tracks) == len(ordered)
+            and all(
+                abs(item.length - track.length)
+                <= max(CHAPTER_ALIGNMENT_GRACE_SEC, track.length * CHAPTER_ALIGNMENT_RATIO)
+                for item, track in zip(ordered, tracks, strict=True)
+            )
+        )
+        if not chapterized:
+            # One file per chapter only by coincidence, or not at all: the files are the tracks
+            self.maybe_align_tracks_with_items(album_info, items, force=True)
+
+        for index, item in enumerate(ordered, start=1):
+            self.original_tags[item.path] = {f: item[f] for f in AUTO_MATCH_FIELDS}
+            item.album = album_info.album
+            item.artist = album_info.artist
+            item.albumartist = album_info.artist
+            if album_info.year:
+                item.year = album_info.year
+            item.track = index
+            # Either the chapter this file is, or the file's own title (its name, if it had none)
+            item.title = album_info.tracks[index - 1].title
+        self.auto_matches[_task_key(items)] = album_info
+
+    def on_import_task_choice(self, session, task) -> None:
+        """Puts the files' own tags back if the identified book was not applied after all."""
+        if not getattr(task, "is_album", False):
+            return
+        self.auto_matches.pop(_task_key(task.items), None)
+        applied = task.choice_flag is importer.Action.APPLY
+        for item in task.items:
+            original = self.original_tags.pop(item.path, None)
+            if original and not applied:
+                item.update(original)
 
     def get_album_from_yaml_metadata(self, data, items) -> AlbumInfo:
         """Returns an `AlbumInfo` object by populating it with details from metadata.yml"""
@@ -670,3 +870,34 @@ def get_item_region(item) -> str | None:
     else:
         result = None
     return result
+
+
+def _task_key(items) -> frozenset:
+    return frozenset(i.path for i in items)
+
+
+def gather_evidence(items) -> Evidence:
+    """Collects everything about a folder of files that hints at which book it is."""
+    paths = [pathlib.Path(i.path.decode(errors="replace")) for i in items]
+    folder = paths[0].parent
+    # "Book/CD1/01.mp3": the folder that names the book is one level up
+    if re.fullmatch(r"(?i)(cd|disc|disk|part)\s*\d+", folder.name.strip()):
+        folder = folder.parent
+    likelies = get_most_common_tags(items)
+    return Evidence(
+        folder=folder.name,
+        parent_folder=folder.parent.name,
+        file_names=[p.name for p in os_sorted(paths)],
+        album=likelies.get("album") or "",
+        artist=likelies.get("artist") or "",
+        titles=list(dict.fromkeys(i.title for i in items if i.title)),
+        duration_sec=sum(i.length or 0 for i in items),
+        file_count=len(items),
+    )
+
+
+def rank_by_duration(candidates, evidence: Evidence) -> list[Candidate]:
+    """Orders candidates by how close their runtime is to the files, closest first."""
+    if not evidence.duration_sec:
+        return list(candidates)
+    return sorted(candidates, key=lambda c: abs(c.runtime_min * 60 - evidence.duration_sec) if c.runtime_min else 1e12)

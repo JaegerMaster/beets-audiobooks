@@ -38,16 +38,34 @@ USER_AGENT = (
 )
 
 
+SEARCH_RESPONSE_GROUPS = "contributors,product_attrs,product_desc,product_extended_attrs,series,media"
+
+
 def search_audible(keywords: str, region: str) -> dict:
+    return search_audible_products({"keywords": keywords}, region)
+
+
+def search_audible_products(search: dict, region: str, num_results: int = 10) -> dict:
+    """
+    Searches Audible's catalogue. `search` holds any of `keywords`, `title`, `author` and `narrator`.
+
+    Every product comes back with its runtime, which is what lets a search result
+    be weighed against a folder of files without fetching the book first.
+    """
     params = {
-        "response_groups": "contributors,product_attrs,product_desc,product_extended_attrs,series",
-        "num_results": 10,
+        "response_groups": SEARCH_RESPONSE_GROUPS,
+        "num_results": num_results,
         "products_sort_by": "Relevance",
-        "keywords": keywords,
+        **search,
     }
     query = parse.urlencode(params)
-    response = json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}?{query}"))
-    return response
+    return json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}?{query}"))
+
+
+def get_audible_product(asin: str, region: str) -> dict:
+    """Fetches one product in the same shape a search returns it."""
+    query = parse.urlencode({"response_groups": SEARCH_RESPONSE_GROUPS})
+    return json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{asin}?{query}"))["product"]
 
 
 def search_goodreads(api_key: str, keywords: str) -> ET.Element:

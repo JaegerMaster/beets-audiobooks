@@ -4,6 +4,8 @@
 
 ### Feat
 
+- Automatic matching: books are identified from file and folder names, tags and the total length of the files before Beets compares anything, so untagged or badly tagged books can be applied without a prompt. See "Automatic matching" in the readme. Turn it off with `auto_match: false`.
+- Optional AI step for names that plain matching cannot read. Install `beets-audible[ai]` and set `ai_api_key` or `ANTHROPIC_API_KEY`.
 - Book details and chapters are now fetched directly from Audible's API instead of through Audnex, which was failing for a noticeable share of books. Set `source: audnex` to get the previous behaviour.
 - A book whose chapter data is unavailable (a podcast, for example) is no longer discarded as a candidate. It is tagged from its book details, with tracks taken from the files.
 
@@ -11,6 +13,7 @@
 
 - Requests refused with a 4xx status other than 429 are no longer retried.
 - A search result without a release date no longer discards every result of that search.
+- Tracks built from untagged files take the file name as their title instead of an empty one.
 
 ## v1.7.1 (2026-09-16)
 
