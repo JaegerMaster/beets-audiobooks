@@ -8,6 +8,7 @@ Whatever it answers is checked by `matching.accept_ai_choice` before anything is
 import hashlib
 import json
 import os
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
@@ -137,8 +138,9 @@ class BookIdentifier:
         request = build_request(evidence, candidates)
         key = hashlib.sha256(json.dumps([self.model, request], sort_keys=True).encode()).hexdigest()
         cached = self._load_cache().get(key)
-        if cached:
-            return Identification(**cached)
+        if isinstance(cached, dict):
+            with suppress(TypeError):  # an entry from a cache file that is not this plugin's own
+                return Identification(**cached)
         client = self._get_client()
         if client is None:
             return None
@@ -205,7 +207,8 @@ class BookIdentifier:
             self._cache = {}
             if self.cache_path and self.cache_path.is_file():
                 try:
-                    self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                    cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                    self._cache = cache if isinstance(cache, dict) else {}
                 except (OSError, ValueError):
                     self._cache = {}
         return self._cache

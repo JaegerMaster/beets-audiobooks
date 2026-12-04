@@ -1,6 +1,8 @@
 import pathlib
 import shutil
+import socket
 import subprocess
+from contextlib import suppress
 from types import SimpleNamespace
 
 import pytest
@@ -302,3 +304,30 @@ def test_an_mp3_with_more_chapters_than_one_table_of_contents_holds_keeps_them_a
     tables = {frame.element_id: frame.child_element_ids for frame in ID3(path).getall("CTOC")}
     assert tables["toc"] == ["toc1", "toc2"]
     assert (len(tables["toc1"]), len(tables["toc2"])) == (255, 16)
+
+
+def test_a_file_name_with_a_line_break_is_not_written_into_the_list_ffmpeg_reads(tmp_path):
+    # Each line of that list is an instruction to ffmpeg, so such a name could add its own
+    with pytest.raises(chapters.ChapterError, match="line break"):
+        chapters.merge_files(
+            "ffmpeg", [str(tmp_path / "one.mp3"), str(tmp_path / "two\nfile '/etc/passwd'.mp3")], "out"
+        )
+
+
+@needs_ffmpeg
+def test_a_playlist_posing_as_an_audio_file_cannot_make_ffmpeg_use_the_network(tmp_path):
+    # A downloaded "book" may hold anything. ffmpeg goes by content, and would follow a playlist's links
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(1.5)
+        address = f"http://127.0.0.1:{server.getsockname()[1]}/part.ts"
+        fake = tmp_path / "book.mp3"
+        fake.write_text(f"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n{address}\n#EXT-X-ENDLIST\n")
+        real = make_audio(tmp_path / "real.mp3", 2, ["-c:a", "libmp3lame", "-b:a", "32k"])
+
+        with suppress(chapters.ChapterError):  # ffmpeg may also just leave the file out
+            chapters.merge_files(FFMPEG, [real, str(fake)], str(tmp_path / "joined.mp3"))
+
+        with pytest.raises(TimeoutError):
+            server.accept()

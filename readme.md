@@ -24,6 +24,7 @@ Inside Beets the plugin is still called `audible`, so a config written for the o
 - [Folder structure](#folder-structure)
 - [Tags written](#tags-written)
 - [Known limitations](#known-limitations)
+- [Privacy and safety](#privacy-and-safety)
 - [Plex integration](#plex-integration)
 
 ## Installation
@@ -33,7 +34,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.6/beets_audiobooks-2.0.6-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.7/beets_audiobooks-2.0.7-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -326,6 +327,27 @@ A book tagged from Storytel gets the same tags with two differences: the `ASIN` 
 4. Storytel's search is not a documented API and may stop working without notice. Storytel books also carry less detail than Audible ones (no chapter list).
 5. Anything that makes Beets move data (changing the path format and running an update, for example) moves the audio and the cover but leaves `desc.txt` and `reader.txt` behind, because Beets does not associate them with the album. Move them by hand.
 6. One part of a book that is split across several folders is never matched automatically.
+
+## Privacy and safety
+
+What leaves your machine:
+
+- **Audible** (always): search words taken from your files' names and tags, and book ids. No account or login is used.
+- **Storytel** (when Audible has no match and `storytel` is on): the book's title.
+- **Anthropic** (only when an API key is set): file and folder names, tags, the total length and the candidate books. No audio and no file contents.
+- **Audnex** (only with `source: audnex`) and **Goodreads** (only with a Goodreads key): book ids and search words.
+
+Every request goes over https. API keys are read from your config or the environment, are never written to the log, and are hidden by `beet config`.
+
+What is changed on disk:
+
+- Files are tagged, renamed and moved or copied by Beets as usual.
+- A book in several files is joined into one. With `import: move: yes` the separate files are **deleted** from the folder you imported from once the import has succeeded. Use `import: copy: yes` to keep them.
+- Audio is never re-encoded.
+
+ffmpeg and ffprobe are run on your files with fixed arguments and without a shell, and are restricted to local files, so a download that is not what it claims to be cannot make them fetch anything from the network. As with any tool that opens downloaded media, keep ffmpeg up to date.
+
+To report a security problem, please use [GitHub's private vulnerability reporting](https://github.com/JaegerMaster/beets-audiobooks/security/advisories/new) rather than a public issue.
 
 ## Plex integration
 

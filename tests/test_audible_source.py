@@ -240,3 +240,23 @@ def test_audnex_is_still_available_as_a_source(monkeypatch):
         api.get_book_info("B002V5GLQ4", "us", source="audnex")
 
     assert urls == ["https://api.audnex.us/books/B002V5GLQ4?region=us&update=1"]
+
+
+def test_only_https_urls_are_fetched():
+    # Cover URLs come out of API responses, and urllib would open a local file just as readily
+    with pytest.raises(ValueError, match="only https"):
+        api.make_request("file:///etc/passwd")
+    with pytest.raises(ValueError, match="only https"):
+        api.make_request("http://example.com/cover.jpg")
+
+
+def test_a_refused_url_is_shown_without_its_query_which_can_hold_an_api_key():
+    with pytest.raises(ValueError, match="only https") as error:
+        api.make_request("ftp://example.com/search?key=SECRET")
+    assert "SECRET" not in str(error.value)
+
+
+def test_a_book_id_cannot_change_where_a_request_goes():
+    # Ids are read from file tags, which anyone may have written
+    assert api._path_part("B07X1MD5ZG") == "B07X1MD5ZG"
+    assert api._path_part("../../other?x=1#y") == "..%2F..%2Fother%3Fx%3D1%23y"

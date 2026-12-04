@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.0.7 (2026-12-04)
+
+A review of the code before wider use. No change in behaviour for a normal import.
+
+### Fix
+
+- Only https URLs are fetched. A cover URL out of an API response can no longer name a local file.
+- Book ids, which are read from file tags and folder names, are escaped before they go into a request URL.
+- Requests time out after 30 seconds instead of waiting forever, responses are limited in size, and a server can make an import wait at most a minute before a retry.
+- A Goodreads API key is no longer printed when a request fails.
+- ffmpeg and ffprobe are restricted to local files, and a file name containing a line break is refused instead of being written into the list ffmpeg reads.
+- The folder for half-written files is private to the user, and a symbolic link in its place is not followed.
+- Downloaded covers are removed from the temporary folder once the album has its copy.
+- `desc.txt`, `reader.txt` and `metadata.yml` are read and written as UTF-8 whatever the system's locale is.
+- A damaged AI matching cache is ignored instead of stopping the import.
+
 ## v2.0.6 (2026-12-04)
 
 ### Fix

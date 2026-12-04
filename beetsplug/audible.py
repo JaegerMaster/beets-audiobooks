@@ -1,10 +1,12 @@
 import copy
 import datetime
+import itertools
 import logging
 import os
 import pathlib
 import re
 import urllib.error
+import urllib.parse
 from contextlib import suppress
 from tempfile import NamedTemporaryFile
 
@@ -62,6 +64,7 @@ OTHER_DATA_SOURCES = (STORYTEL_DATA_SOURCE,)
 # Books described by a metadata.yml in their folder
 YAML_DATA_SOURCE = "YAML"
 WORK_DIRECTORY_NAME = ".beets-audiobooks-work"
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 # How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
 CHAPTER_ALIGNMENT_GRACE_SEC = 5
 CHAPTER_ALIGNMENT_RATIO = 0.03
@@ -113,6 +116,7 @@ class Audible(MetadataSourcePlugin):
         self.book_chapters = {}
         self.early_merges = {}  # by import task, until the book is in the library
         self.joined_albums = {}  # then by album id
+        self.join_numbers = itertools.count(1)
 
         # Books identified before Beets' own lookup, by the paths of their files
         self.auto_matches = {}
@@ -204,7 +208,7 @@ class Audible(MetadataSourcePlugin):
         if yml_metadata_file_path.is_file():
             self._log.debug("Reading data from metadata.yml")
             try:
-                with open(str(yml_metadata_file_path)) as f:
+                with open(str(yml_metadata_file_path), encoding="utf-8") as f:
                     data = yaml.load(f, Loader=yaml.SafeLoader)
                     return [self.get_album_from_yaml_metadata(data, items)]
             except Exception:
@@ -890,7 +894,7 @@ class Audible(MetadataSourcePlugin):
             folder = self.work_directory(session.lib)
             if not folder:
                 return
-        merged = os.path.join(folder, f".beets-joined-{os.getpid()}-{len(self.early_merges)}{extensions.pop()}")
+        merged = os.path.join(folder, f".beets-joined-{os.getpid()}-{next(self.join_numbers)}{extensions.pop()}")
 
         lengths_ms = [round((i.length or 0) * 1000) for i in items]
         titles = [i.title or pathlib.Path(path).stem for i, path in zip(items, paths, strict=True)]
@@ -900,16 +904,7 @@ class Audible(MetadataSourcePlugin):
         )
         self._log.info("Joining the {} files of '{}' into one", len(items), match.info.album)
         try:
-            chapter_marks.merge_files(ffmpeg, paths, merged)
-            merged_ms = round(mediafile.MediaFile(merged).length * 1000)
-            total_ms = sum(lengths_ms)
-            if not chapter_marks.lengths_agree(
-                merged_ms, total_ms, chapter_marks.MERGE_TOLERANCE_RATIO, chapter_marks.MERGE_TOLERANCE_FLOOR_MS
-            ):
-                raise chapter_marks.ChapterError(
-                    f"joining its {len(items)} files gave {merged_ms / 60000:.1f} min of audio instead of "
-                    f"{total_ms / 60000:.1f} min, so they were left as they are"
-                )
+            merged_ms = self.join_files(ffmpeg, paths, merged, sum(lengths_ms))
             if marks:
                 try:
                     chapter_marks.write_marks(merged, marks, merged_ms, ffmpeg)
@@ -943,6 +938,20 @@ class Audible(MetadataSourcePlugin):
             "marks": marks,
             "how": how,
         }
+
+    @staticmethod
+    def join_files(ffmpeg: str, paths: list[str], merged: str, total_ms: int) -> int:
+        """Joins files into `merged` and returns its length, refusing a result that is not as long as its parts."""
+        chapter_marks.merge_files(ffmpeg, paths, merged)
+        merged_ms = round(mediafile.MediaFile(merged).length * 1000)
+        if not chapter_marks.lengths_agree(
+            merged_ms, total_ms, chapter_marks.MERGE_TOLERANCE_RATIO, chapter_marks.MERGE_TOLERANCE_FLOOR_MS
+        ):
+            raise chapter_marks.ChapterError(
+                f"joining its {len(paths)} files gave {merged_ms / 60000:.1f} min of audio instead of "
+                f"{total_ms / 60000:.1f} min, so they were left as they are"
+            )
+        return merged_ms
 
     def finish_early_merge(self, lib, album, item, merge) -> None:
         """Clears up after a book that was joined before its import, and makes sure its marks are still there."""
@@ -984,9 +993,8 @@ class Audible(MetadataSourcePlugin):
                 os.remove(merge["merged"])
         self.early_merges.clear()
         self.joined_albums.clear()
-        workdir = os.path.join(os.path.dirname(os.path.abspath(os.fsdecode(lib.directory))), WORK_DIRECTORY_NAME)
         with suppress(OSError):
-            os.rmdir(workdir)
+            os.rmdir(self.work_directory_path(lib))
 
     def add_chapter_marks(self, lib, album) -> None:
         items = os_sorted(album.items(), key=lambda i: util.bytestring_path(i.path))
@@ -1037,9 +1045,11 @@ class Audible(MetadataSourcePlugin):
         folder may move them away before they are finished.
         """
         library_dir = os.path.abspath(os.fsdecode(lib.directory))
-        workdir = os.path.join(os.path.dirname(library_dir), WORK_DIRECTORY_NAME)
+        workdir = self.work_directory_path(lib)
         try:
-            os.makedirs(workdir, exist_ok=True)
+            os.makedirs(workdir, mode=0o700, exist_ok=True)
+            if os.path.islink(workdir):
+                return None  # never write through a link someone else may have put there
             # A finished file is renamed into the library, which only works within one filesystem
             if os.stat(workdir).st_dev != os.stat(library_dir).st_dev or not os.access(workdir, os.W_OK):
                 os.rmdir(workdir)
@@ -1047,6 +1057,10 @@ class Audible(MetadataSourcePlugin):
         except OSError:
             return None
         return workdir
+
+    @staticmethod
+    def work_directory_path(lib) -> str:
+        return os.path.join(os.path.dirname(os.path.abspath(os.fsdecode(lib.directory))), WORK_DIRECTORY_NAME)
 
     def write_chapter_marks(self, lib, album, items, marks, how, total_ms, ffmpeg, workdir) -> None:
         if len(items) > 1:
@@ -1119,24 +1133,15 @@ class Audible(MetadataSourcePlugin):
             self._log.debug(f"Could not fetch chapters for {asin}", exc_info=True)
             return None
 
-    def merge_book(self, album, items, total_ms: int, ffmpeg: str, marks=(), workdir=None):
-        """Joins a book's files in the library into one, which replaces them, and returns its item."""
+    def merge_book(self, album, items, total_ms: int, ffmpeg: str, marks, workdir) -> None:
+        """Joins a book's files in the library into one, which replaces them."""
         first = items[0]
         first_path = os.fsdecode(first.path)
         merged = os.path.join(
             workdir or os.path.dirname(first_path), f".merged-{os.getpid()}{chapter_marks.extension(first_path)}"
         )
         try:
-            chapter_marks.merge_files(ffmpeg, [os.fsdecode(i.path) for i in items], merged)
-            merged_file = mediafile.MediaFile(merged)
-            merged_ms = round(merged_file.length * 1000)
-            if not chapter_marks.lengths_agree(
-                merged_ms, total_ms, chapter_marks.MERGE_TOLERANCE_RATIO, chapter_marks.MERGE_TOLERANCE_FLOOR_MS
-            ):
-                raise chapter_marks.ChapterError(
-                    f"joining its {len(items)} files gave {merged_ms / 60000:.1f} min of audio instead of "
-                    f"{total_ms / 60000:.1f} min, so they were left as they are"
-                )
+            self.join_files(ffmpeg, [os.fsdecode(i.path) for i in items], merged, total_ms)
             images = mediafile.MediaFile(first_path).images
             if not images and album.artpath and os.path.isfile(album.artpath):
                 with open(album.artpath, "rb") as art:
@@ -1155,7 +1160,7 @@ class Audible(MetadataSourcePlugin):
             for field in ("length", "bitrate", "samplerate", "bitdepth", "channels", "format"):
                 first[field] = getattr(merged_file, field, None) or first.get(field)
             if marks:
-                self.mark_file(first, list(marks), ffmpeg, workdir)
+                self.mark_file(first, marks, ffmpeg, workdir)
             first.mtime = first.current_mtime()
             first.store()
         except Exception:
@@ -1170,7 +1175,6 @@ class Audible(MetadataSourcePlugin):
             os.remove(old_paths[0])
         first.move()
         self._log.info(f"Joined the {len(items)} files of '{album.album}' into one")
-        return first
 
     def track_for_id(self, track_id: str) -> None:
         self._log.debug("Searching for track {}", track_id)
@@ -1233,8 +1237,9 @@ class Audible(MetadataSourcePlugin):
     def fetch_image(self, url) -> bytes:
         """Downloads an image from a URL and returns a path to the downloaded image."""
         image = make_request(url)
-        ext = url[-4:]  # e.g, ".jpg"
-        with NamedTemporaryFile(suffix=ext, delete=False) as fh:
+        # The URL comes out of an API response, so only a known image extension is taken from it
+        ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower()
+        with NamedTemporaryFile(suffix=ext if ext in IMAGE_EXTENSIONS else ".jpg", delete=False) as fh:
             fh.write(image)
         self._log.debug("downloaded art to: {0}", util.displayable_path(fh.name))
         return util.bytestring_path(fh.name)
@@ -1245,8 +1250,12 @@ class Audible(MetadataSourcePlugin):
         self.write_book_description_and_narrator(task.imported_items())
         if self.config["fetch_art"] and task in self.cover_art:
             cover_path = self.cover_art.pop(task)
-            task.album.set_art(cover_path, True)
-            task.album.store()
+            try:
+                task.album.set_art(cover_path, True)
+                task.album.store()
+            finally:
+                with suppress(OSError):
+                    os.remove(cover_path)  # the album has its own copy
 
     def write_book_description_and_narrator(self, items) -> None:
         """Write description.txt, reader.txt and cover art"""
@@ -1258,12 +1267,12 @@ class Audible(MetadataSourcePlugin):
 
         if self.config["write_description_file"]:
             description = item.comments
-            with open(os.path.join(destination, b"desc.txt"), "w") as f:
+            with open(os.path.join(destination, b"desc.txt"), "w", encoding="utf-8") as f:
                 f.write(description)
 
         if self.config["write_reader_file"]:
             narrator = ", ".join(item.composers or [])
-            with open(os.path.join(destination, b"reader.txt"), "w") as f:
+            with open(os.path.join(destination, b"reader.txt"), "w", encoding="utf-8") as f:
                 f.write(narrator)
 
     def on_album_matched(self, match) -> None:

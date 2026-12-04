@@ -36,6 +36,12 @@ _OPUS_CHAPTER_KEY = re.compile(r"chapter\d{3}(name|url)?", re.IGNORECASE)
 _ID3_NO_OFFSET = 0xFFFFFFFF
 # Valid in every ID3v2 version, so a rewrite never re-encodes a title and changes its length
 _ID3_UTF16 = 1
+# How many chapters one ID3 table of contents can list
+_ID3_TOC_LIMIT = 255
+# The files are whatever was downloaded. One that is really a playlist must not be able to make
+# ffmpeg fetch something from the network
+_LOCAL_FILES_ONLY = ("-protocol_whitelist", "file")
+_CHAPTER_STARTS_AS_CSV = ("-show_entries", "chapter=start_time", "-of", "csv=p=0")
 
 
 class ChapterError(Exception):
@@ -162,12 +168,16 @@ def _run(command: list[str]) -> None:
 
 def merge_files(ffmpeg: str, paths: list[str], destination: str) -> None:
     """Joins audio files of one format end to end into `destination`, without re-encoding."""
+    paths = [os.path.abspath(path) for path in paths]
+    if any("\n" in path or "\r" in path for path in paths):
+        # The list ffmpeg reads holds one file per line, so such a name would add lines of its own to it
+        raise ChapterError("a file name contains a line break, so the files were not joined")
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as listing:
         for path in paths:
-            escaped = os.path.abspath(path).replace("'", "'\\''")
+            escaped = path.replace("'", "'\\''")
             listing.write(f"file '{escaped}'\n")
     try:
-        source = ["-f", "concat", "-safe", "0", "-i", listing.name]
+        source = [*_LOCAL_FILES_ONLY, "-f", "concat", "-safe", "0", "-i", listing.name]
         output = ["-map", "0:a", "-c", "copy", "-map_metadata", "-1", destination]
         with kept_fresh(paths):
             _run([ffmpeg, "-y", "-nostdin", "-loglevel", "error", *source, *output])
@@ -220,9 +230,6 @@ def _check_written(path: str, marks: list[Mark], ffprobe: str | None) -> None:
 def _ends(marks: list[Mark], total_ms: int) -> list[int]:
     starts = [m.start_ms for m in marks]
     return [*starts[1:], max(total_ms, starts[-1] + 1)] if starts else []
-
-
-_ID3_TOC_LIMIT = 255
 
 
 def _write_mp3(path: str, marks: list[Mark], total_ms: int) -> None:
@@ -300,7 +307,8 @@ def _write_mp4(
         lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={mark.start_ms}", f"END={end}"]
         lines.append(f"title={_escape_ffmetadata(mark.title)}")
 
-    directory, name = os.path.split(os.path.abspath(path))
+    path = os.path.abspath(path)
+    directory, name = os.path.split(path)
     if workdir and os.stat(workdir).st_dev != os.stat(directory).st_dev:
         workdir = None  # the marked copy is renamed over the original, which needs one filesystem
     rewritten = os.path.join(workdir or directory, f".chapters-{os.getpid()}-{name}")
@@ -309,7 +317,8 @@ def _write_mp4(
     try:
         # Audio and cover only: an existing chapter track would otherwise be copied alongside the new one
         streams = ["-map", "0:a", "-map", "0:v?", "-map_metadata", "0", "-map_chapters", "1", "-c", "copy"]
-        command = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", path, "-i", metadata.name, *streams]
+        inputs = [*_LOCAL_FILES_ONLY, "-i", path, *_LOCAL_FILES_ONLY, "-i", metadata.name]
+        command = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", *inputs, *streams]
         with kept_fresh([path]):
             _run([*command, "-movflags", "+faststart", rewritten])
             _check_written(rewritten, marks, ffprobe)
@@ -336,7 +345,7 @@ def count_marks(path: str, ffprobe: str | None = None) -> int | None:
         if ext in MP4_EXTENSIONS:
             if ffprobe:
                 result = subprocess.run(
-                    [ffprobe, "-v", "error", "-show_entries", "chapter=start_time", "-of", "csv=p=0", path],
+                    [ffprobe, "-v", "error", *_LOCAL_FILES_ONLY, *_CHAPTER_STARTS_AS_CSV, os.path.abspath(path)],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     check=True,

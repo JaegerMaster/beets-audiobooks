@@ -40,6 +40,12 @@ USER_AGENT = (
 )
 
 
+REQUEST_TIMEOUT_SEC = 30
+# Far larger than a cover or a catalogue answer. A response beyond it is not one of those
+MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+# The longest a server may make an import wait before a retry
+MAX_RETRY_WAIT_SEC = 60
+
 SEARCH_RESPONSE_GROUPS = "contributors,product_attrs,product_desc,product_extended_attrs,series,media"
 
 
@@ -67,7 +73,7 @@ def search_audible_products(search: dict, region: str, num_results: int = 10) ->
 def get_audible_product(asin: str, region: str) -> dict:
     """Fetches one product in the same shape a search returns it."""
     query = parse.urlencode({"response_groups": SEARCH_RESPONSE_GROUPS})
-    return json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{asin}?{query}"))["product"]
+    return json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{_path_part(asin)}?{query}"))["product"]
 
 
 def search_storytel(title: str, locale: str = "en") -> list[dict]:
@@ -99,11 +105,13 @@ def get_book_info(asin: str, region: str, source: str = "audible") -> tuple[Book
 
 def get_book_info_from_audible(asin: str, region: str) -> tuple[Book, BookChapters]:
     query = parse.urlencode({"response_groups": AUDIBLE_BOOK_RESPONSE_GROUPS, "image_sizes": "500,1024"})
-    book_response = json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{asin}?{query}"))
+    book_response = json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{_path_part(asin)}?{query}"))
     book = Book.from_audible_product(book_response["product"], region)
     try:
         chapter_response = json.loads(
-            make_request(f"{AUDIBLE_API_ROOTS[region]}/content/{asin}/metadata?response_groups=chapter_info")
+            make_request(
+                f"{AUDIBLE_API_ROOTS[region]}/content/{_path_part(asin)}/metadata?response_groups=chapter_info"
+            )
         )
         book_chapters = BookChapters.from_audible_chapter_info(asin, chapter_response)
     except (HTTPError, KeyError, ValueError):
@@ -114,8 +122,9 @@ def get_book_info_from_audible(asin: str, region: str) -> tuple[Book, BookChapte
 
 
 def get_book_info_from_audnex(asin: str, region: str) -> tuple[Book, BookChapters]:
-    book_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}?region={region}&update=1"))
-    chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}/chapters?region={region}&update=1"))
+    query = parse.urlencode({"region": region, "update": 1})
+    book_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{_path_part(asin)}?{query}"))
+    chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{_path_part(asin)}/chapters?{query}"))
     book = Book.from_audnex_book(book_response)
     book_chapters = BookChapters.from_audnex_chapter_info(chapter_response)
     return book, book_chapters
@@ -133,37 +142,51 @@ def get_audible_album_region(url: str) -> str | None:
         return None
 
 
-def make_request(url: str) -> bytes | None:
-    """Makes a request to the specified url and returns received response
-    The request will be retried up to 3 times in case of failure.
+def _path_part(value: str) -> str:
     """
+    A book id as one segment of a URL path.
+
+    Ids are read from file tags and folder names, which anyone may have written, so nothing in
+    one is allowed to change which path or query the request goes to.
+    """
+    return parse.quote(str(value), safe="")
+
+
+def _without_query(url: str) -> str:
+    """A URL as it may be shown to the user: a query can hold an API key."""
+    return url.split("?", 1)[0]
+
+
+def make_request(url: str) -> bytes:
+    """
+    Fetches an https URL and returns the response body.
+
+    A failed request is tried up to 3 times, unless the server refused the request itself.
+    """
+    if parse.urlsplit(url).scheme != "https":
+        # Some URLs come out of API responses (cover art). urllib would also open file: and ftp: ones
+        raise ValueError(f"Refusing to fetch {_without_query(url)}: only https URLs are fetched")
+    shown = _without_query(url)
     num_retries = 3
     sleep_time = 2
-    for n in range(0, num_retries):
+    for n in range(num_retries):
         try:
-            req = request.Request(
-                url,
-                headers={
-                    # Circumvent audnex's user-agent blocking
-                    "User-Agent": USER_AGENT,
-                },
-            )
-            with request.urlopen(req) as response:
-                return response.read()
+            # Audnex blocks urllib's own user agent
+            req = request.Request(url, headers={"User-Agent": USER_AGENT})
+            with request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as response:
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError(f"The response from {shown} is larger than {MAX_RESPONSE_BYTES} bytes")
+            return body
         except HTTPError as e:
-            if 400 <= e.code < 500 and e.code != 429:
+            if (400 <= e.code < 500 and e.code != 429) or n == num_retries - 1:
                 # The request itself was refused, so asking again gets the same answer
-                print(f"Error while requesting {url}: status code {e.code}, {e.reason}")
-                raise e
-            if e.code == 429:
-                reset_seconds = e.headers.get("retry-after")
-                if reset_seconds:
-                    reset_seconds = int(reset_seconds)
-                    print(f"got ratelimited, rate limit resets in {reset_seconds}, updating sleep duration")
-                    sleep_time = reset_seconds + 1
-            print(f"Error while requesting {url}, attempt {n + 1}/{num_retries}: status code {e.code}, {e.reason}")
-            if n < num_retries - 1:
-                sleep(sleep_time)
-                sleep_time *= n
-            else:
-                raise e
+                print(f"Error while requesting {shown}: status code {e.code}, {e.reason}")
+                raise
+            retry_after = e.headers.get("retry-after") or ""
+            if e.code == 429 and retry_after.isdigit():
+                sleep_time = min(int(retry_after) + 1, MAX_RETRY_WAIT_SEC)
+            print(f"Error while requesting {shown}, attempt {n + 1}/{num_retries}: status code {e.code}, {e.reason}")
+            sleep(sleep_time)
+            sleep_time = min(sleep_time * 2, MAX_RETRY_WAIT_SEC)
+    raise AssertionError("unreachable")
