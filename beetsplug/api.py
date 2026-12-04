@@ -21,6 +21,13 @@ AUDIBLE_ENDPOINTS = {
     "uk": "https://api.audible.co.uk/1.0/catalog/products",
 }
 AUDIBLE_REGIONS = tuple(AUDIBLE_ENDPOINTS)
+# Root of the same API, for the routes that do not live under /catalog/products
+AUDIBLE_API_ROOTS = {k: v.removesuffix("/catalog/products") for k, v in AUDIBLE_ENDPOINTS.items()}
+# Everything `Book.from_audible_product()` reads. `media` carries the cover art and `category_ladders` the genres.
+AUDIBLE_BOOK_RESPONSE_GROUPS = (
+    "category_ladders,contributors,media,product_attrs,product_desc,product_extended_attrs,series"
+)
+METADATA_SOURCES = ("audible", "audnex")
 AUDIBLE_REGIONS_SUFFIXES = {k: tldextract.extract(v).suffix for k, v in AUDIBLE_ENDPOINTS.items()}
 AUDIBLE_SUFFIXES_REGIONS = {v: k for k, v in AUDIBLE_REGIONS_SUFFIXES.items()}
 AUDNEX_ENDPOINT = "https://api.audnex.us"
@@ -50,7 +57,30 @@ def search_goodreads(api_key: str, keywords: str) -> ET.Element:
     return ET.fromstring(make_request(url))
 
 
-def get_book_info(asin: str, region: str) -> tuple[Book, BookChapters]:
+def get_book_info(asin: str, region: str, source: str = "audible") -> tuple[Book, BookChapters]:
+    """Fetches a book and its chapters, from Audible directly or from Audnex."""
+    if source == "audnex":
+        return get_book_info_from_audnex(asin, region)
+    return get_book_info_from_audible(asin, region)
+
+
+def get_book_info_from_audible(asin: str, region: str) -> tuple[Book, BookChapters]:
+    query = parse.urlencode({"response_groups": AUDIBLE_BOOK_RESPONSE_GROUPS, "image_sizes": "500,1024"})
+    book_response = json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{asin}?{query}"))
+    book = Book.from_audible_product(book_response["product"], region)
+    try:
+        chapter_response = json.loads(
+            make_request(f"{AUDIBLE_API_ROOTS[region]}/content/{asin}/metadata?response_groups=chapter_info")
+        )
+        book_chapters = BookChapters.from_audible_chapter_info(asin, chapter_response)
+    except (HTTPError, KeyError, ValueError):
+        # Audible has no chapter data for some products (podcasts, for instance, answer with a 400).
+        # The book's own metadata is still good, so don't throw it away.
+        book_chapters = BookChapters.unavailable(asin, book.runtime_length_min)
+    return book, book_chapters
+
+
+def get_book_info_from_audnex(asin: str, region: str) -> tuple[Book, BookChapters]:
     book_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}?region={region}&update=1"))
     chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}/chapters?region={region}&update=1"))
     book = Book.from_audnex_book(book_response)
@@ -88,7 +118,8 @@ def make_request(url: str) -> bytes | None:
             with request.urlopen(req) as response:
                 return response.read()
         except HTTPError as e:
-            if e.code == 404:
+            if 400 <= e.code < 500 and e.code != 429:
+                # The request itself was refused, so asking again gets the same answer
                 print(f"Error while requesting {url}: status code {e.code}, {e.reason}")
                 raise e
             if e.code == 429:

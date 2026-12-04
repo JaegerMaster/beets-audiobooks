@@ -2,7 +2,7 @@
 
 This is a plugin that allows Beets to manage audiobook collections.
 
-It fetches audiobook metadata via the Audible and [Audnex API](https://github.com/laxamentumtech/audnexus). With this data, it ensures books have the correct tags and makes the collection ready to be served by Plex, Audiobookshelf or Booksonic.
+It fetches audiobook metadata directly from Audible's API. The [Audnex API](https://github.com/laxamentumtech/audnexus), which earlier versions depended on, remains available as an alternative source. With this data, it ensures books have the correct tags and makes the collection ready to be served by Plex, Audiobookshelf or Booksonic.
 
 ## Motivation
 
@@ -57,6 +57,9 @@ To run from source, see [development setup](development.md)
        us # the region from which to obtain metadata can be omitted, by default it is "us"
        # pick one of the available values: au, ca, de, es, fr, in, it, jp, us, uk
        # the region value can be set for each book individually during import/re-import
+     source:
+       audible # where book details and chapters come from: "audible" (default) asks Audible directly,
+       # "audnex" goes through the Audnex API as versions up to 1.7.1 did
        # also it is automatically derived from 'WOAF' (WWWAUDIOFILE) tag
        # which may contain a URL such as 'https://www.audible.com/pd/ASINSTRING' or 'audible.com'
 

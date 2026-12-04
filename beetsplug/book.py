@@ -1,4 +1,6 @@
 import re
+import unicodedata
+from html import unescape
 
 from markdownify import markdownify as md
 
@@ -167,6 +169,99 @@ class Book:
             region=b["region"],
         )
 
+    @staticmethod
+    def from_audible_product(p: dict, region: str) -> "Book":
+        """
+        Creates a `Book` from the `product` object of Audible's /catalog/products/{asin} endpoint
+
+        Audible omits a key, or sends `null`, for anything a product does not have,
+        so nothing other than the asin and title is assumed to be present.
+        """
+        summary_html = p.get("publisher_summary") or ""
+        genres = []
+        tags = []
+        seen = set()
+        for ladder in p.get("category_ladders") or []:
+            # A ladder runs from the broadest category to the narrowest, e.g.
+            # "Science Fiction & Fantasy" > "Science Fiction" > "Space Opera".
+            # The first rung is the genre and the rest are tags, which is the split Audnex makes.
+            for depth, category in enumerate(ladder.get("ladder") or []):
+                if category["id"] in seen:
+                    continue
+                seen.add(category["id"])
+                if depth == 0:
+                    genres.append(Genre(asin=category["id"], name=category["name"]))
+                else:
+                    tags.append(Tag(asin=category["id"], name=category["name"]))
+        return Book(
+            asin=p["asin"],
+            authors=[Author(asin=a.get("asin"), name=a["name"]) for a in p.get("authors") or []],
+            description=_html_to_text(p.get("merchandising_summary") or ""),
+            format_type=p.get("format_type") or "",
+            genres=genres,
+            image_url=_pick_image_url(p.get("product_images") or {}),
+            language=p.get("language") or "",
+            narrators=[Narrator(name=n["name"]) for n in p.get("narrators") or []],
+            publisher=p.get("publisher_name") or "",
+            release_date=(p.get("release_date") or p.get("issue_date") or "")[:10],
+            runtime_length_min=p.get("runtime_length_min") or 0,
+            series=_pick_series(p.get("series") or [], p.get("publication_name")),
+            subtitle=p.get("subtitle"),
+            summary_html=summary_html,
+            summary_markdown=_normalize_markdown(md(summary_html)),
+            tags=tags,
+            title=p["title"],
+            region=region,
+        )
+
+
+def _normalize_markdown(markdown: str) -> str:
+    """Removes blank lines from the start and end, as well as whitespace from each line"""
+    return "\n".join([line.strip() for line in markdown.strip().splitlines()])
+
+
+def _html_to_text(html: str) -> str:
+    return " ".join(re.sub(r"<[^>]+>", " ", unescape(html)).split())
+
+
+def _pick_image_url(images: dict) -> str | None:
+    """
+    Returns the full size cover, given Audible's mapping of pixel size to url.
+
+    Audible only hands out covers at the sizes asked for, but the size is just a suffix
+    on the file name (`81Nzlrfud+L._SL1024_.jpg`), and dropping it gives the original.
+    """
+    if not images:
+        return None
+    largest = max(images, key=lambda size: int(size) if str(size).isdigit() else 0)
+    return re.sub(r"\._SL\d+_(?=\.\w+$)", "", images[largest])
+
+
+def _pick_series(series: list, publication_name: str | None) -> Series | None:
+    """
+    Picks the one series a book is tagged with.
+
+    Audible lists every series a book belongs to, which may include a shared universe
+    alongside the series proper, e.g. "The Cosmere" (no position) and "The Mistborn Saga" (book 2).
+    `publication_name` is Audible's own statement of the main one. Failing that,
+    a series the book has a position in is preferred over one where it has none.
+    """
+    series = [s for s in series if s.get("title")]
+    if not series:
+        return None
+    chosen = next((s for s in series if publication_name and s["title"] == publication_name), None)
+    if chosen is None:
+        chosen = next((s for s in series if _series_position(s.get("sequence"))), series[0])
+    return Series(asin=chosen.get("asin"), name=chosen["title"], position=_series_position(chosen.get("sequence")))
+
+
+def _series_position(sequence: str | None) -> str | None:
+    if not sequence:
+        return None
+    # Audible Japan writes positions in full width digits (U+FF11 for 1), which NFKC folds to plain ones
+    match = re.search(r"[\d.\-]+", unicodedata.normalize("NFKC", sequence))
+    return match.group(0) if match else None
+
 
 class Chapter:
     length_ms: int
@@ -229,4 +324,42 @@ class BookChapters:
             is_accurate=c["isAccurate"],
             runtime_length_ms=c["runtimeLengthMs"],
             runtime_length_sec=c["runtimeLengthSec"],
+        )
+
+    @staticmethod
+    def from_audible_chapter_info(asin: str, response: dict) -> "BookChapters":
+        """
+        Creates a `BookChapters` instance from Audible's /content/{asin}/metadata?response_groups=chapter_info endpoint
+        """
+        c = response["content_metadata"]["chapter_info"]
+        return BookChapters(
+            asin=asin,
+            bran_intro_duration_ms=c.get("brandIntroDurationMs", 0),
+            brand_outro_duration_ms=c.get("brandOutroDurationMs", 0),
+            chapters=[
+                Chapter(
+                    length_ms=ch["length_ms"],
+                    start_offset_ms=ch["start_offset_ms"],
+                    start_offset_sec=ch["start_offset_sec"],
+                    title=ch["title"],
+                )
+                for ch in c["chapters"]
+            ],
+            is_accurate=c.get("is_accurate", False),
+            runtime_length_ms=c.get("runtime_length_ms", 0),
+            runtime_length_sec=c.get("runtime_length_sec", 0),
+        )
+
+    @staticmethod
+    def unavailable(asin: str, runtime_length_min: int) -> "BookChapters":
+        """Stands in for a book whose chapters could not be fetched"""
+        runtime_length_sec = runtime_length_min * 60
+        return BookChapters(
+            asin=asin,
+            bran_intro_duration_ms=0,
+            brand_outro_duration_ms=0,
+            chapters=[],
+            is_accurate=False,
+            runtime_length_ms=runtime_length_sec * 1000,
+            runtime_length_sec=runtime_length_sec,
         )

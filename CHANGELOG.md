@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Feat
+
+- Book details and chapters are now fetched directly from Audible's API instead of through Audnex, which was failing for a noticeable share of books. Set `source: audnex` to get the previous behaviour.
+- A book whose chapter data is unavailable (a podcast, for example) is no longer discarded as a candidate. It is tagged from its book details, with tracks taken from the files.
+
+### Fix
+
+- Requests refused with a 4xx status other than 429 are no longer retried.
+- A search result without a release date no longer discards every result of that search.
+
 ## v1.7.1 (2026-09-16)
 
 ### Fix

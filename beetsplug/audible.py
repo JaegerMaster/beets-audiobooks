@@ -19,6 +19,7 @@ from natsort import os_sorted
 
 from .api import (
     AUDIBLE_REGIONS,
+    METADATA_SOURCES,
     get_audible_album_region,
     get_audible_album_url,
     get_book_info,
@@ -46,11 +47,13 @@ class Audible(MetadataSourcePlugin):
                 "keep_series_reference_in_subtitle": True,
                 "goodreads_apikey": None,
                 "region": "us",
+                "source": "audible",
             }
         )
         self.config["goodreads_apikey"].redact = True
         # Check that a 'region' value in the config is one of the provided choices
         self.config["region"].as_choice(AUDIBLE_REGIONS)
+        self.config["source"].as_choice(METADATA_SOURCES)
         # Mapping of asin to cover art urls
         self.cover_art_urls = {}
         # stores paths of downloaded cover art to be used during import
@@ -332,7 +335,7 @@ class Audible(MetadataSourcePlugin):
         try:
             products = results["products"]
             today = datetime.datetime.now().strftime("%Y-%m-%d")
-            products_without_unreleased_entries = [p for p in products if p["release_date"] <= today]
+            products_without_unreleased_entries = [p for p in products if (p.get("release_date") or "") <= today]
             if len(products_without_unreleased_entries) < len(products):
                 # see https://github.com/laxamentumtech/audnexus/issues/239
                 self._log.info(
@@ -344,16 +347,16 @@ class Audible(MetadataSourcePlugin):
                 try:
                     out.append(self.get_album_info(p["asin"], region))
                 except urllib.error.HTTPError:
-                    self._log.debug("Error while fetching book information from Audnex", exc_info=True)
+                    self._log.debug("Error while fetching book information", exc_info=True)
             return out
         except Exception:
-            self._log.warning("Error while fetching book information from Audnex", exc_info=True)
+            self._log.warning("Error while fetching book information", exc_info=True)
             return []
 
     def get_album_info(self, asin, region) -> AlbumInfo:
         """Returns an AlbumInfo object for a book given its asin."""
 
-        (book, chapters) = get_book_info(asin, region)
+        (book, chapters) = get_book_info(asin, region, self.config["source"].as_choice(METADATA_SOURCES))
 
         title = book.title
         subtitle = book.subtitle
@@ -442,12 +445,26 @@ class Audible(MetadataSourcePlugin):
             )
             for i, c in enumerate(chapters.chapters)
         ]
+        if not tracks:
+            # No chapter data. A single track for the whole book keeps the candidate usable:
+            # it is replaced by the file list whenever there is more than one file.
+            tracks = [
+                TrackInfo(
+                    track_id=None,
+                    index=1,
+                    title=title,
+                    medium=1,
+                    artist=artists,
+                    length=chapters.runtime_length_sec,
+                    **track_attributes,
+                )
+            ]
         is_chapter_data_accurate = chapters.is_accurate
 
         # release_date is in in yyyy-mm-dd format
-        year = int(release_date[:4])
-        month = int(release_date[5:7])
-        day = int(release_date[8:10])
+        year = int(release_date[:4]) if release_date[:4].isdigit() else None
+        month = int(release_date[5:7]) if release_date[5:7].isdigit() else None
+        day = int(release_date[8:10]) if release_date[8:10].isdigit() else None
 
         self.cover_art_urls[asin] = cover_url
 
