@@ -295,17 +295,35 @@ class Audible(MetadataSourcePlugin):
         # using the bytestring_path function from Beets is needed for correctness
         # I was noticing inaccurate sorting if using str to convert paths to strings
         naturally_sorted_items = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        length_scale = self.length_scale(album_info, items)
         album_info.tracks = [
             TrackInfo(
                 **common_track_attributes,
                 # Untagged files have no title of their own: the file name is the best there is
                 title=item.title or pathlib.Path(item.path.decode(errors="replace")).stem,
-                length=item.length,
+                length=item.length * length_scale if item.length else item.length,
                 index=i + 1,
             )
             for i, item in enumerate(naturally_sorted_items)
         ]
         return chapter_count_from_audible
+
+    def length_scale(self, album_info, items) -> float:
+        """
+        What to multiply the files' lengths by to get the lengths this book's tracks should have.
+
+        Tracks rebuilt from the files would otherwise always be exactly as long as the files, and
+        a recording hours longer or shorter than them would score as well as the right one. When
+        the catalogue's runtime is clearly not the files', the tracks keep the catalogue's total,
+        so Beets sees the difference, scores it and shows it.
+        """
+        book = self.book_chapters.get(album_info.album_id)
+        total_sec = sum(i.length or 0 for i in items)
+        if not book or not book.runtime_length_ms or not total_sec:
+            return 1.0
+        if duration_fit(total_sec, round(book.runtime_length_ms / 60000)) != "mismatch":
+            return 1.0
+        return book.runtime_length_ms / 1000 / total_sec
 
     # ------------------------------ automatic matching ------------------------------ #
 
@@ -365,7 +383,12 @@ class Audible(MetadataSourcePlugin):
         if asin:
             for region in regions:
                 with suppress(Exception):
-                    book = Candidate.from_audible_product(get_audible_product(asin, region), region)
+                    product = get_audible_product(asin, region)
+                    if not product.get("title"):
+                        # A region that does not sell the book still answers, with a product that
+                        # has nothing in it but the ASIN
+                        continue
+                    book = Candidate.from_audible_product(product, region)
                     candidates[book.asin] = book
                     fit = duration_fit(evidence.duration_sec, book.runtime_min)
                     if fit != "mismatch":
@@ -441,7 +464,7 @@ class Audible(MetadataSourcePlugin):
         try:
             products = search_audible_products(search, region).get("products") or []
         except Exception:
-            self._log.debug(f"Audible search failed for {search} in '{region}'", exc_info=True)
+            self._log.debug("Audible search failed for {} in '{}'", search, region, exc_info=True)
             return False
         today = datetime.datetime.now().strftime("%Y-%m-%d")
         added = False
@@ -451,7 +474,7 @@ class Audible(MetadataSourcePlugin):
             if product["asin"] not in candidates:
                 candidates[product["asin"]] = Candidate.from_audible_product(product, region)
                 added = True
-        self._log.debug(f"Audible search {search} in '{region}' returned {len(products)} books")
+        self._log.debug("Audible search {} in '{}' returned {} books", search, region, len(products))
         return added
 
     def search_storytel_candidates(self, title: str, candidates: dict) -> bool:

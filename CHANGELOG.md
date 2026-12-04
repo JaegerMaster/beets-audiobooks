@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.0.1 (2026-12-04)
+
+### Fix
+
+- A book whose ASIN is in its tags or file names is now looked up in the region that actually sells it. Audible answers for a book it does not sell in a region with an empty product, which was taken for the book and made automatic matching fail with `KeyError: 'title'`.
+- A candidate whose runtime is clearly not the length of the files is no longer scored as if it were. Its tracks keep the catalogue's length, so Beets penalises the difference and shows it at the prompt, instead of ranking a shorter or longer edition first on the strength of its title.
+- A debug log line about searches could raise a logging error instead of being printed.
+
 ## v2.0.0 (2026-12-04)
 
 First release as `beets-audiobooks`. The project was forked from `beets-audible` 1.7.1 and is now developed and versioned separately. Inside Beets the plugin is still called `audible`, so existing configs keep working, but the two packages cannot be installed together: run `pip uninstall beets-audible` first.

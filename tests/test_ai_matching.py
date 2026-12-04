@@ -232,6 +232,50 @@ def test_an_asin_in_the_folder_name_is_looked_up_directly(plugin, monkeypatch):
     assert made == []
 
 
+def test_an_asin_is_looked_up_in_the_region_that_actually_has_the_book(plugin, monkeypatch):
+    # Audible answers for a book it does not sell in a region with a product that is only an ASIN
+    searches_returning(monkeypatch, {})
+    asked = []
+
+    def product(asin, region):
+        asked.append(region)
+        return {**WELL, "asin": asin} if region == "uk" else {"asin": asin, "is_vvab": False}
+
+    monkeypatch.setattr(audible_module, "get_audible_product", product)
+    evidence = Evidence(folder="woa", album="B002V5GLQ4", duration_sec=1736 * 60)
+
+    verdict = plugin.identify_book(evidence, ["us", "uk", "ca"])
+
+    assert verdict.asin == "B002V5GLQ4"
+    assert verdict.candidate.region == "uk"
+    assert asked == ["us", "uk"]
+
+
+def test_a_book_of_another_length_keeps_its_own_length_when_its_tracks_are_taken_from_the_files(plugin):
+    from types import SimpleNamespace
+
+    from beets.autotag.hooks import AlbumInfo, TrackInfo
+
+    from beetsplug.book import BookChapters
+
+    item = SimpleNamespace(path=b"/books/x/book.mp3", title="book", length=2153 * 60)
+
+    def info(asin):
+        tracks = [TrackInfo(title=f"Chapter {n}", index=n, length=600) for n in (1, 2, 3)]
+        return AlbumInfo(tracks=tracks, album="X", album_id=asin)
+
+    plugin.book_chapters["SHORTER"] = BookChapters.unavailable("SHORTER", 1758)
+    plugin.book_chapters["SAME"] = BookChapters.unavailable("SAME", 2152)
+    shorter, same = info("SHORTER"), info("SAME")
+
+    plugin.maybe_align_tracks_with_items(shorter, [item])
+    plugin.maybe_align_tracks_with_items(same, [item])
+
+    # Beets compares a track's length with its file's: only the right book may come out equal
+    assert round(shorter.tracks[0].length / 60) == 1758
+    assert same.tracks[0].length == item.length
+
+
 # ------------------------- other regions and other catalogues ------------------------- #
 
 # One entry of Storytel's search results for "Kafan", trimmed
