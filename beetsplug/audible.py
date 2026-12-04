@@ -1,4 +1,5 @@
 import datetime
+import logging
 import os
 import pathlib
 import re
@@ -18,6 +19,7 @@ from beets.util import PromptChoice, get_most_common_tags
 from beets.util.color import colorize
 from natsort import os_sorted
 
+from . import chapters as chapter_marks
 from .ai import DEFAULT_MODEL, BookIdentifier
 from .api import (
     AUDIBLE_REGIONS,
@@ -88,6 +90,9 @@ class Audible(MetadataSourcePlugin):
                 "ai_match": True,
                 "ai_api_key": None,
                 "ai_model": DEFAULT_MODEL,
+                "chapter_marks": True,
+                "merge_files": True,
+                "ffmpeg": "ffmpeg",
             }
         )
         self.config["goodreads_apikey"].redact = True
@@ -99,6 +104,8 @@ class Audible(MetadataSourcePlugin):
         self.cover_art_urls = {}
         # stores paths of downloaded cover art to be used during import
         self.cover_art = {}
+        # The chapters each catalogue gave for the books looked at in this run, by book id
+        self.book_chapters = {}
 
         # Books identified before Beets' own lookup, by the paths of their files
         self.auto_matches = {}
@@ -113,6 +120,8 @@ class Audible(MetadataSourcePlugin):
         self.register_listener("write", self.on_write)
         self.register_listener("import_task_files", self.on_import_task_files)
         self.register_listener("album_matched", self.on_album_matched)
+        # After import_task_files, where other plugins (scrub) may still strip a file's tags
+        self.register_listener("album_imported", self.on_album_imported)
         self.register_listener("before_choose_candidate", self.before_choose_candidate_event)
 
         if self.config["fetch_art"]:
@@ -761,6 +770,7 @@ class Audible(MetadataSourcePlugin):
         day = int(release_date[8:10]) if release_date[8:10].isdigit() else None
 
         self.cover_art_urls[asin] = cover_url
+        self.book_chapters[asin] = chapters
 
         original_year = year
         original_month = month
@@ -793,6 +803,146 @@ class Audible(MetadataSourcePlugin):
             label=book.publisher,
             **common_attributes,
         )
+
+    # ------------------------------ chapter marks ------------------------------ #
+
+    def on_album_imported(self, lib, album) -> None:
+        """Leaves an imported book as one file with its chapter marks in it."""
+        if not self.config["chapter_marks"] or not beets_config["import"]["write"].get(bool):
+            return
+        try:
+            self.add_chapter_marks(lib, album)
+        except chapter_marks.ChapterError as e:
+            self._log.warning(f"No chapter marks written for '{album.album}': {e}")
+        except Exception:
+            self._log.warning(f"No chapter marks written for '{album.album}'", exc_info=True)
+
+    def add_chapter_marks(self, lib, album) -> None:
+        items = os_sorted(album.items(), key=lambda i: util.bytestring_path(i.path))
+        items.sort(key=lambda i: (i.disc or 0, i.track or 0))
+        if not items or items[0].get("data_source") not in (self.data_source, *OTHER_DATA_SOURCES):
+            return
+
+        extensions = {chapter_marks.extension(i.path) for i in items}
+        if len(extensions) != 1 or extensions.pop() not in chapter_marks.SUPPORTED_EXTENSIONS:
+            self._log.info(f"No chapter marks written for '{album.album}': its files are not all MP3, Opus or M4B")
+            return
+
+        book = self.chapters_for(album, items[0])
+        lengths_ms = [round((i.length or 0) * 1000) for i in items]
+        titles = [i.title or pathlib.Path(os.fsdecode(i.path)).stem for i in items]
+        marks, how = chapter_marks.choose_marks(
+            book.chapters if book else [], lengths_ms, titles, book.runtime_length_ms if book else 0
+        )
+        ffmpeg = chapter_marks.find_tool(self.config["ffmpeg"].as_str())
+
+        book_file = items[0]
+        if len(items) > 1:
+            if not self.config["merge_files"]:
+                return
+            library_dir = os.path.join(os.fsdecode(lib.directory), "")
+            if not all(os.fsdecode(i.path).startswith(library_dir) for i in items):
+                self._log.info(f"'{album.album}' was imported in place, so its files were not joined into one")
+                return
+            if not ffmpeg:
+                self._log.warning(f"ffmpeg was not found, so the files of '{album.album}' were not joined into one")
+                return
+            book_file = self.merge_book(album, items, sum(lengths_ms), ffmpeg)
+
+        if not marks:
+            self._log.info(f"No chapter marks written for '{album.album}': {how}")
+            return
+
+        path = os.fsdecode(book_file.path)
+        is_mp4 = chapter_marks.extension(path) in chapter_marks.MP4_EXTENSIONS
+        images = mediafile.MediaFile(path).images if is_mp4 else None
+        chapter_marks.write_marks(path, marks, round((book_file.length or 0) * 1000), ffmpeg)
+        if is_mp4:
+            # Rewriting an MP4 keeps only the tags ffmpeg knows about
+            self.write_tags(book_file)
+            rewritten = mediafile.MediaFile(path)
+            if images and not rewritten.images:
+                rewritten.images = images
+                rewritten.save()
+        book_file.mtime = book_file.current_mtime()
+        book_file.store()
+        self._log.info(f"Wrote {len(marks)} chapter marks into '{album.album}' ({how})")
+
+    def write_tags(self, item) -> None:
+        """Writes an item's tags from inside one of this plugin's own event handlers."""
+        # Beets raises this plugin's log level while a handler runs and refuses to start another
+        # of its handlers ("write") in that state
+        level = self._log.level
+        self._log.setLevel(logging.NOTSET)
+        try:
+            item.write()
+        finally:
+            self._log.setLevel(level)
+
+    def chapters_for(self, album, item) -> BookChapters | None:
+        """The catalogue's chapters for an imported book, fetched again if this run has not seen them."""
+        if album.mb_albumid in self.book_chapters:
+            return self.book_chapters[album.mb_albumid]
+        asin = album.get("asin") or item.get("asin")
+        if not asin:
+            return None
+        try:
+            region = item.get("region") or self.config["region"].get()
+            return get_book_info(asin, region, self.config["source"].as_choice(METADATA_SOURCES))[1]
+        except Exception:
+            self._log.debug(f"Could not fetch chapters for {asin}", exc_info=True)
+            return None
+
+    def merge_book(self, album, items, total_ms: int, ffmpeg: str):
+        """Joins a book's files in the library into one, which replaces them, and returns its item."""
+        first = items[0]
+        first_path = os.fsdecode(first.path)
+        merged = os.path.join(
+            os.path.dirname(first_path), f".merged-{os.getpid()}{chapter_marks.extension(first_path)}"
+        )
+        try:
+            chapter_marks.merge_files(ffmpeg, [os.fsdecode(i.path) for i in items], merged)
+            merged_file = mediafile.MediaFile(merged)
+            merged_ms = round(merged_file.length * 1000)
+            if not chapter_marks.lengths_agree(
+                merged_ms, total_ms, chapter_marks.MERGE_TOLERANCE_RATIO, chapter_marks.MERGE_TOLERANCE_FLOOR_MS
+            ):
+                raise chapter_marks.ChapterError(
+                    f"joining its {len(items)} files gave {merged_ms / 60000:.1f} min of audio instead of "
+                    f"{total_ms / 60000:.1f} min, so they were left as they are"
+                )
+            images = mediafile.MediaFile(first_path).images
+            if not images and album.artpath and os.path.isfile(album.artpath):
+                with open(album.artpath, "rb") as art:
+                    images = [mediafile.Image(art.read(), type=mediafile.ImageType.front)]
+
+            old_paths = [i.path for i in items]
+            first.path = util.bytestring_path(merged)
+            first.title = album.album
+            first.track = 1
+            first.tracktotal = 1
+            self.write_tags(first)
+            merged_file = mediafile.MediaFile(merged)
+            if images:
+                merged_file.images = images
+                merged_file.save()
+            for field in ("length", "bitrate", "samplerate", "bitdepth", "channels", "format"):
+                first[field] = getattr(merged_file, field, None) or first.get(field)
+            first.mtime = first.current_mtime()
+            first.store()
+        except Exception:
+            with suppress(OSError):
+                os.remove(merged)
+            raise
+
+        # The joined file is in the library from here on; the files it was made from go
+        for item in items[1:]:
+            item.remove(delete=True, with_album=False)
+        with suppress(OSError):
+            os.remove(old_paths[0])
+        first.move()
+        self._log.info(f"Joined the {len(items)} files of '{album.album}' into one")
+        return first
 
     def track_for_id(self, track_id: str) -> None:
         self._log.debug("Searching for track {}", track_id)

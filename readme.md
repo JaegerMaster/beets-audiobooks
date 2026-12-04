@@ -69,6 +69,9 @@ To run from source, see [development setup](development.md)
      ai_match: true # let an AI model decipher the names plain matching cannot. Only active once an API key is set
      ai_api_key: sk-ant-... # optional, the ANTHROPIC_API_KEY environment variable works too
      ai_model: claude-haiku-5-5 # the model asked
+     chapter_marks: true # write chapter marks into every imported book
+     merge_files: true # join a book that came as several files into one file
+     ffmpeg: ffmpeg # the ffmpeg to use, if it is not on your PATH
 
    scrub:
      auto: yes # optional, enabling this is personal preference
@@ -153,6 +156,23 @@ pip install "beets-audible[ai]"
 Then set `ai_api_key` in the plugin's config or export `ANTHROPIC_API_KEY`. Without a key, or with `ai_match: false`, steps 1 to 3 still run.
 
 Only folders that steps 1 to 3 could not settle are sent, each at most twice, and every answer is remembered in `audible_ai_cache.json` next to your Beets config, so importing the same folder again costs nothing. The default model is the smallest current model; change it with `ai_model`.
+
+## Chapter marks
+
+Every book imported through this plugin ends up as one file with its chapter marks inside it, so any player can list and jump between chapters. This happens after Beets has copied or moved the book into your library; the folder you imported from is not changed beyond what Beets itself does to it.
+
+- **A book that came as several files is joined into one**, without re-encoding, and the separate files in the library are replaced by it. The file takes the book's title. Set `merge_files: false` to keep the files apart, in which case no marks are written for that book.
+- **Where the marks go** depends on what is known:
+  - one file per chapter: each mark sits exactly where a file began and carries Audible's chapter title;
+  - otherwise, when the audio is the length Audible gives for the book: Audible's chapter positions and titles;
+  - otherwise, for a book that came as several files (a Storytel book, a podcast, a different edition): one chapter where each file began, named after the file;
+  - a single file with no chapter data, or of a different length from Audible's edition, is left as it is and the import log says so. Marks at the wrong positions are worse than none.
+- **Marks already in a file are replaced** when new ones are written, and kept otherwise.
+- MP3, Opus and M4B/M4A are supported. `ffmpeg` is needed for joining files and for M4B/M4A; MP3 and Opus marks are written straight into the tags.
+
+Books imported in place (with neither `copy` nor `move`) are not joined, since their files are yours rather than the library's. Set `chapter_marks: false` to turn all of this off.
+
+If you use the `scrub` plugin, note that `beet scrub` run by hand removes the chapter marks of MP3 and Opus files along with every other tag. Scrubbing during import is fine: the marks are written after it.
 
 ## Usage
 

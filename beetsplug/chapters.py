@@ -1,0 +1,274 @@
+"""
+Chapter marks: working out where a book's chapters fall in its audio, joining a book's files
+into one, and writing the marks into that file.
+
+Nothing here re-encodes audio. Files are joined and rewritten by stream copy, and where the
+format allows it (MP3, Opus) only the tags are touched.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+
+from mutagen.id3 import CHAP, CTOC, ID3, TIT2, CTOCFlags, ID3NoHeaderError
+from mutagen.mp4 import MP4
+from mutagen.oggopus import OggOpus
+
+MP3_EXTENSIONS = (".mp3",)
+OPUS_EXTENSIONS = (".opus",)
+MP4_EXTENSIONS = (".m4b", ".m4a", ".mp4")
+SUPPORTED_EXTENSIONS = MP3_EXTENSIONS + OPUS_EXTENSIONS + MP4_EXTENSIONS
+
+# Audible's chapter offsets are only used when the audio is the length Audible says it is:
+# a different edition has its chapters somewhere else.
+OFFSET_TOLERANCE_RATIO = 0.007
+OFFSET_TOLERANCE_FLOOR_MS = 150_000
+# Joined files may differ from the sum of their parts by this much (encoder padding, rounding)
+MERGE_TOLERANCE_RATIO = 0.005
+MERGE_TOLERANCE_FLOOR_MS = 5_000
+
+_OPUS_CHAPTER_KEY = re.compile(r"chapter\d{3}(name|url)?", re.IGNORECASE)
+_ID3_NO_OFFSET = 0xFFFFFFFF
+# Valid in every ID3v2 version, so a rewrite never re-encodes a title and changes its length
+_ID3_UTF16 = 1
+
+
+class ChapterError(Exception):
+    """A book's files could not be joined, or its chapter marks could not be written."""
+
+
+@dataclass(frozen=True)
+class Mark:
+    start_ms: int
+    title: str
+
+
+def extension(path) -> str:
+    return os.path.splitext(os.fsdecode(path))[1].lower()
+
+
+def lengths_agree(actual_ms: int, expected_ms: int, ratio: float, floor_ms: int) -> bool:
+    if not actual_ms or not expected_ms:
+        return False
+    return abs(actual_ms - expected_ms) <= max(floor_ms, expected_ms * ratio)
+
+
+def marks_from_offsets(chapters, total_ms: int) -> list[Mark]:
+    """Marks at the offsets a catalogue gives, dropping any that start beyond the end of the audio."""
+    marks = []
+    for index, chapter in enumerate(sorted(chapters, key=lambda c: c.start_offset_ms)):
+        start = int(chapter.start_offset_ms)
+        if total_ms and start >= total_ms:
+            break
+        if marks and start <= marks[-1].start_ms:
+            continue
+        marks.append(Mark(start, (chapter.title or "").strip() or f"Chapter {index + 1}"))
+    return marks
+
+
+def marks_from_files(lengths_ms: list[int], titles: list[str]) -> list[Mark]:
+    """One mark where each of a book's files begins."""
+    marks = []
+    start = 0
+    for index, (length, title) in enumerate(zip(lengths_ms, titles, strict=True)):
+        marks.append(Mark(start, (title or "").strip() or f"Chapter {index + 1}"))
+        start += int(length)
+    return marks
+
+
+def choose_marks(chapters, file_lengths_ms: list[int], file_titles: list[str], runtime_ms: int) -> tuple[list, str]:
+    """
+    Decides where a book's chapter marks go, and says how it decided.
+
+    `chapters` are the catalogue's chapters (possibly none), `file_lengths_ms` and `file_titles`
+    describe the book's files in playing order, and `runtime_ms` is the catalogue's length for it.
+    """
+    total_ms = sum(file_lengths_ms)
+    several_files = len(file_lengths_ms) > 1
+
+    if chapters and several_files and len(chapters) == len(file_lengths_ms):
+        # One file per chapter: where the files begin is exact, which a catalogue's offsets
+        # for a possibly different encoding are not.
+        titles = [c.title for c in sorted(chapters, key=lambda c: c.start_offset_ms)]
+        return marks_from_files(file_lengths_ms, titles), "one file per chapter"
+
+    if chapters and lengths_agree(total_ms, runtime_ms, OFFSET_TOLERANCE_RATIO, OFFSET_TOLERANCE_FLOOR_MS):
+        return marks_from_offsets(chapters, total_ms), "chapter positions from the catalogue"
+
+    if several_files:
+        reason = "the catalogue has no chapters for it" if not chapters else "the audio is not the catalogue's length"
+        return marks_from_files(file_lengths_ms, file_titles), f"one chapter per file, since {reason}"
+
+    if not chapters:
+        return [], "the catalogue has no chapters for it and there is only one file"
+    return [], (
+        f"the audio is {total_ms / 60000:.0f} min and the catalogue's edition {runtime_ms / 60000:.0f} min, "
+        "so its chapter positions would be wrong"
+    )
+
+
+# ------------------------------ joining files ------------------------------ #
+
+
+def find_tool(configured: str, name: str = "ffmpeg") -> str | None:
+    """The path of ffmpeg (or a tool installed beside it), or None if it is not installed."""
+    ffmpeg = shutil.which(os.path.expanduser(configured or "ffmpeg"))
+    if ffmpeg is None or name == "ffmpeg":
+        return ffmpeg
+    beside = os.path.join(os.path.dirname(ffmpeg), name)
+    return beside if os.access(beside, os.X_OK) else shutil.which(name)
+
+
+def _run(command: list[str]) -> None:
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+    if result.returncode != 0:
+        tail = result.stderr.decode(errors="replace").strip().splitlines()[-3:]
+        raise ChapterError(f"{os.path.basename(command[0])} failed: {' | '.join(tail)}")
+
+
+def merge_files(ffmpeg: str, paths: list[str], destination: str) -> None:
+    """Joins audio files of one format end to end into `destination`, without re-encoding."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as listing:
+        for path in paths:
+            escaped = os.path.abspath(path).replace("'", "'\\''")
+            listing.write(f"file '{escaped}'\n")
+    try:
+        source = ["-f", "concat", "-safe", "0", "-i", listing.name]
+        output = ["-map", "0:a", "-c", "copy", "-map_metadata", "-1", destination]
+        _run([ffmpeg, "-y", "-nostdin", "-loglevel", "error", *source, *output])
+    finally:
+        os.remove(listing.name)
+
+
+# ------------------------------ writing marks ------------------------------ #
+
+
+def write_marks(path: str, marks: list[Mark], total_ms: int, ffmpeg: str | None = None) -> None:
+    """Replaces whatever chapter marks `path` has with `marks`."""
+    ext = extension(path)
+    if ext in MP3_EXTENSIONS:
+        _write_mp3(path, marks, total_ms)
+    elif ext in OPUS_EXTENSIONS:
+        _write_opus(path, marks)
+    elif ext in MP4_EXTENSIONS:
+        if not ffmpeg:
+            raise ChapterError("ffmpeg is needed to write chapter marks into this format")
+        _write_mp4(path, marks, total_ms, ffmpeg)
+    else:
+        raise ChapterError(f"chapter marks are not supported for {ext or 'this'} files")
+
+    written = count_marks(path, find_tool(ffmpeg or "", "ffprobe"))
+    if written is not None and written != len(marks):
+        raise ChapterError(f"wrote {len(marks)} chapter marks but the file reports {written}")
+
+
+def _ends(marks: list[Mark], total_ms: int) -> list[int]:
+    starts = [m.start_ms for m in marks]
+    return [*starts[1:], max(total_ms, starts[-1] + 1)] if starts else []
+
+
+def _write_mp3(path: str, marks: list[Mark], total_ms: int) -> None:
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        tags = ID3()
+    tags.delall("CHAP")
+    tags.delall("CTOC")
+    ids = _mp3_chapter_ids(marks)
+    if marks:
+        tags.add(CTOC(element_id="toc", flags=CTOCFlags.TOP_LEVEL | CTOCFlags.ORDERED, child_element_ids=ids))
+    for element_id, mark, end in zip(ids, marks, _ends(marks, total_ms), strict=True):
+        tags.add(
+            CHAP(
+                element_id=element_id,
+                start_time=mark.start_ms,
+                end_time=end,
+                start_offset=_ID3_NO_OFFSET,
+                end_offset=_ID3_NO_OFFSET,
+                sub_frames=[TIT2(encoding=_ID3_UTF16, text=[mark.title])],
+            )
+        )
+    tags.save(path, v2_version=3 if tags.version[1] == 3 else 4)
+
+
+def _mp3_chapter_ids(marks: list[Mark]) -> list[str]:
+    """
+    Ids that keep an MP3's chapters in order however often its tags are rewritten.
+
+    Mutagen, which Beets writes tags with, stores frames shortest first and then by id, and
+    players list chapters in the order they are stored. A chapter frame's length depends on
+    its title, so each id is padded until every frame is the same length. The numbered ids
+    then decide the order.
+    """
+    title_sizes = [len(mark.title.encode("utf-16")) for mark in marks]
+    longest = max(title_sizes, default=0)
+    return [f"ch{index:04d}" + "_" * (longest - size) for index, size in enumerate(title_sizes)]
+
+
+def _timestamp(ms: int) -> str:
+    hours, rest = divmod(max(0, int(ms)), 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def _write_opus(path: str, marks: list[Mark]) -> None:
+    opus = OggOpus(path)
+    for key in [k for k in opus if _OPUS_CHAPTER_KEY.fullmatch(k)]:
+        del opus[key]
+    for index, mark in enumerate(marks):
+        opus[f"CHAPTER{index:03d}"] = [_timestamp(mark.start_ms)]
+        opus[f"CHAPTER{index:03d}NAME"] = [mark.title]
+    opus.save()
+
+
+def _escape_ffmetadata(value: str) -> str:
+    return re.sub(r"([=;#\\\n])", r"\\\1", value)
+
+
+def _write_mp4(path: str, marks: list[Mark], total_ms: int, ffmpeg: str) -> None:
+    lines = [";FFMETADATA1"]
+    for mark, end in zip(marks, _ends(marks, total_ms), strict=True):
+        lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={mark.start_ms}", f"END={end}"]
+        lines.append(f"title={_escape_ffmetadata(mark.title)}")
+
+    directory, name = os.path.split(os.path.abspath(path))
+    rewritten = os.path.join(directory, f".chapters-{name}")
+    with tempfile.NamedTemporaryFile("w", suffix=".ffmeta", delete=False, encoding="utf-8") as metadata:
+        metadata.write("\n".join(lines) + "\n")
+    try:
+        # Audio and cover only: an existing chapter track would otherwise be copied alongside the new one
+        streams = ["-map", "0:a", "-map", "0:v?", "-map_metadata", "0", "-map_chapters", "1", "-c", "copy"]
+        command = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", path, "-i", metadata.name, *streams]
+        _run([*command, "-movflags", "+faststart", rewritten])
+        os.replace(rewritten, path)
+    finally:
+        os.remove(metadata.name)
+        if os.path.exists(rewritten):
+            os.remove(rewritten)
+
+
+def count_marks(path: str, ffprobe: str | None = None) -> int | None:
+    """How many chapter marks can be read back from a file, or None if that cannot be told."""
+    ext = extension(path)
+    try:
+        if ext in MP3_EXTENSIONS:
+            return len(ID3(path).getall("CHAP"))
+        if ext in OPUS_EXTENSIONS:
+            return sum(1 for key in OggOpus(path) if re.fullmatch(r"chapter\d{3}", key, re.IGNORECASE))
+        if ext in MP4_EXTENSIONS:
+            if ffprobe:
+                result = subprocess.run(
+                    [ffprobe, "-v", "error", "-show_entries", "chapter=start_time", "-of", "csv=p=0", path],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                )
+                return len(result.stdout.decode().split())
+            return len(MP4(path).chapters or [])
+    except Exception:
+        return None
+    return None
