@@ -62,6 +62,9 @@ To run from source, see [development setup](development.md)
      source:
        audible # where book details and chapters come from: "audible" (default) asks Audible directly,
        # "audnex" goes through the Audnex API as versions up to 1.7.1 did
+     fallback_regions: [uk, ca, in, au] # other Audible regions to look in, in order, when `region` does not have the book
+     storytel: true # look on Storytel for books that no Audible region has
+     storytel_locale: en # which Storytel catalogue to search
      auto_match: true # identify books from file and folder names and total length before matching, see "Automatic matching"
      ai_match: true # let an AI model decipher the names plain matching cannot. Only active once an API key is set
      ai_api_key: sk-ant-... # optional, the ANTHROPIC_API_KEY environment variable works too
@@ -131,9 +134,15 @@ With `auto_match` on (the default), the plugin works out which book a folder is 
 3. **The total length of the files is compared with Audible's runtime.** A book is only accepted when its title is in the names or tags *and* its length is within about 0.7% (at least two and a half minutes) of the files. This is what tells an abridgement, a translation or another narrator's recording apart.
 4. **If that settles nothing and an Anthropic API key is set, an AI model is asked.** It is sent the file and folder names, the tags, the total length and the books Audible returned, and nothing else. It either picks one of those books or suggests what to search for. Its pick is only used if it is a book Audible returned, it is sure, and the length matches.
 
+These steps run against each catalogue in turn until one holds a clear match: Audible in your `region`, then Audible in each of `fallback_regions`, then Storytel. A later catalogue is only asked when the earlier ones settled nothing, so a book that is on Audible US costs no extra requests.
+
+Books tagged from Storytel get the same tags apart from the ASIN, which is left empty because it is not an Audible book, and the chapter list, which comes from your files. Their `album_url` points at the Storytel page. Storytel's search is the one behind its website and is not a documented API, so it may stop working without notice; set `storytel: false` to leave it out.
+
+Where the files' length is unknown, a book is accepted only when its title, an author and a narrator are all named in the files.
+
 A book identified this way is applied without a prompt, exactly as a strong match normally is. Anything left undecided goes through Beets' usual flow, so `beet import -q` tags what is certain and skips the rest for later. Run with `-v` to see why each folder was or was not identified.
 
-Files whose length is unknown, and one part of a book split across several folders, are never matched automatically.
+One part of a book split across several folders is never matched automatically.
 
 ### Setting up the AI step
 

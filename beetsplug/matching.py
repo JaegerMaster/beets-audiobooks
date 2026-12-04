@@ -27,6 +27,7 @@ _BRACKETED = re.compile(r"[\[({]([^\[\](){}]*)[\])}]")
 _TRACK_NUMBER = re.compile(r"^\s*\d{1,3}\s*(?:[-._)\]]|\s)\s*(?=\S)")
 _READ_BY = re.compile(r"(?i)\b(?:read|narrated|performed)\s+by\s+(.+)$")
 _ARTICLES = {"a", "an", "the"}
+_NAME_SUFFIXES = {"ii", "iii", "iv", "jr", "sr", "phd", "md", "dr", "translator"}
 
 # How far the files' total length may be from Audible's runtime and still be the same recording.
 # Audible rounds its runtime to the minute, and rips differ by a few seconds of intro and outro.
@@ -58,9 +59,9 @@ class Evidence:
 
 @dataclass
 class Candidate:
-    """A book Audible returned for a search, reduced to what matching needs."""
+    """A book a catalogue returned for a search, reduced to what matching needs."""
 
-    asin: str
+    asin: str  # the catalogue's id for the book. Only Audible's are real ASINs
     title: str
     subtitle: str = ""
     authors: list[str] = field(default_factory=list)
@@ -69,9 +70,11 @@ class Candidate:
     runtime_min: int = 0
     release_date: str = ""
     language: str = ""
+    source: str = "audible"
+    region: str = ""
 
     @staticmethod
-    def from_audible_product(p: dict) -> "Candidate":
+    def from_audible_product(p: dict, region: str = "") -> "Candidate":
         series = p.get("series") or []
         return Candidate(
             asin=p["asin"],
@@ -83,19 +86,46 @@ class Candidate:
             runtime_min=p.get("runtime_length_min") or 0,
             release_date=(p.get("release_date") or "")[:10],
             language=p.get("language") or "",
+            region=region,
         )
+
+    @staticmethod
+    def from_storytel_book(entry: dict) -> "Candidate":
+        """Creates a candidate from one entry of Storytel's search results. The entry must have an audio edition."""
+        book, abook = entry["book"], entry["abook"]
+        series = book.get("series") or []
+        order = book.get("seriesOrder") or ""
+        return Candidate(
+            asin=storytel_id(entry),
+            title=book.get("name") or "",
+            authors=[a["name"] for a in book.get("authors") or []],
+            narrators=[n["name"] for n in abook.get("narrators") or []],
+            series=", ".join(f"{s.get('name')} {order}".strip() for s in series if s.get("name")),
+            runtime_min=round((abook.get("length") or 0) / 60000),
+            release_date=abook.get("releaseDateFormat") or "",
+            language=(book.get("language") or {}).get("name") or "",
+            source="storytel",
+        )
+
+
+def storytel_id(entry: dict) -> str:
+    return f"storytel-{entry['book']['consumableId']}"
 
 
 @dataclass
 class Verdict:
     """The outcome of weighing the candidates against the evidence."""
 
-    asin: str | None = None
+    candidate: Candidate | None = None
     reason: str = ""
 
     @property
     def confident(self) -> bool:
-        return self.asin is not None
+        return self.candidate is not None
+
+    @property
+    def asin(self) -> str | None:
+        return self.candidate.asin if self.candidate else None
 
 
 def find_asin(texts: list[str]) -> str | None:
@@ -161,7 +191,8 @@ def title_similarity(book_title: str, text: str) -> float:
 
 def name_in_text(name: str, text: str) -> bool:
     """Whether a person's name appears in the text, judged by the surname and one more part of the name."""
-    parts = [w for w in normalize(name).split() if len(w) > 1]
+    # "Vincent B. Davis II": neither the initial nor the suffix is what people write in a file name
+    parts = [w for w in normalize(name).split() if len(w) > 1 and w not in _NAME_SUFFIXES]
     words = set(normalize(text).split())
     if not parts:
         return False
@@ -257,15 +288,22 @@ def judge(candidates: list[Candidate], evidence: Evidence) -> Verdict:
     Decides whether one candidate is clearly the book, from the evidence alone.
 
     Clear means its length matches the files and its title is in their names or tags,
-    and no other candidate can say the same. Anything short of that is left undecided:
-    a wrong tag written without asking is worse than a question.
+    and no other candidate can say the same. Where a length is missing on either side,
+    the title, an author and a narrator all have to be named in the files instead.
+    Anything short of that is left undecided: a wrong tag written without asking is worse than a question.
     """
     passing = []
+    by_names_only = False
     for c in candidates:
         fit = duration_fit(evidence.duration_sec, c.runtime_min)
         score = title_score(c, evidence)
-        if fit == "match" and score >= TITLE_MATCH_THRESHOLD:
+        if score < TITLE_MATCH_THRESHOLD:
+            continue
+        if fit == "match":
             passing.append((c, score))
+        elif fit == "unknown" and people_in_evidence(c.authors, evidence) and people_in_evidence(c.narrators, evidence):
+            passing.append((c, score))
+            by_names_only = True
     if not passing:
         return Verdict(reason="no candidate matched on both title and length")
     if len(passing) > 1:
@@ -278,12 +316,14 @@ def judge(candidates: list[Candidate], evidence: Evidence) -> Verdict:
             return Verdict(reason=f"several candidates fit equally well: {titles}")
         passing = named
     chosen, score = passing[0]
+    if by_names_only and duration_fit(evidence.duration_sec, chosen.runtime_min) == "unknown":
+        return Verdict(candidate=chosen, reason=f"title matches ({score:.2f}) and its author and narrator are named")
     minutes = round(evidence.duration_sec / 60)
     return Verdict(
-        asin=chosen.asin,
+        candidate=chosen,
         reason=(
             f"title matches ({score:.2f}) and length matches "
-            f"({minutes} min of files, {chosen.runtime_min} min on Audible)"
+            f"({minutes} min of files, {chosen.runtime_min} min in the catalogue)"
         ),
     )
 
@@ -299,7 +339,7 @@ def accept_ai_choice(asin: str | None, confidence: str, candidates: list[Candida
         return Verdict(reason="the model did not pick a book")
     chosen = next((c for c in candidates if c.asin == asin), None)
     if chosen is None:
-        return Verdict(reason=f"the model picked {asin}, which Audible did not return")
+        return Verdict(reason=f"the model picked {asin}, which no catalogue returned")
     if confidence != "high":
         return Verdict(reason=f"the model picked {chosen.title} ({asin}) but was not sure")
     fit = duration_fit(evidence.duration_sec, chosen.runtime_min)
@@ -309,6 +349,9 @@ def accept_ai_choice(asin: str | None, confidence: str, candidates: list[Candida
         )
     minutes = round(evidence.duration_sec / 60)
     return Verdict(
-        asin=asin,
-        reason=f"picked by the model and length matches ({minutes} min of files, {chosen.runtime_min} min on Audible)",
+        candidate=chosen,
+        reason=(
+            f"picked by the model and length matches "
+            f"({minutes} min of files, {chosen.runtime_min} min in the catalogue)"
+        ),
     )

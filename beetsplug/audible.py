@@ -22,6 +22,7 @@ from .ai import DEFAULT_MODEL, BookIdentifier
 from .api import (
     AUDIBLE_REGIONS,
     METADATA_SOURCES,
+    STORYTEL_SITE,
     get_audible_album_region,
     get_audible_album_url,
     get_audible_product,
@@ -29,14 +30,29 @@ from .api import (
     make_request,
     search_audible,
     search_audible_products,
+    search_storytel,
 )
+from .book import BookChapters, book_from_storytel
 from .goodreads import get_original_date
-from .matching import Candidate, Evidence, Verdict, accept_ai_choice, build_queries, duration_fit, find_asin, judge
+from .matching import (
+    Candidate,
+    Evidence,
+    Verdict,
+    accept_ai_choice,
+    build_queries,
+    duration_fit,
+    find_asin,
+    judge,
+    storytel_id,
+)
 
 # Fields of the files that an automatic match fills in ahead of Beets' own comparison
 AUTO_MATCH_FIELDS = ("album", "artist", "albumartist", "year", "title", "track")
 # The most Audible searches made for one folder before giving up or asking the model
 MAX_SEARCHES = 6
+# The same, for each catalogue tried after the first
+MAX_FALLBACK_SEARCHES = 3
+STORYTEL = ("storytel", "")
 # How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
 CHAPTER_ALIGNMENT_GRACE_SEC = 5
 CHAPTER_ALIGNMENT_RATIO = 0.03
@@ -61,6 +77,9 @@ class Audible(MetadataSourcePlugin):
                 "goodreads_apikey": None,
                 "region": "us",
                 "source": "audible",
+                "fallback_regions": ["uk", "ca", "in", "au"],
+                "storytel": True,
+                "storytel_locale": "en",
                 "auto_match": True,
                 "ai_match": True,
                 "ai_api_key": None,
@@ -79,6 +98,8 @@ class Audible(MetadataSourcePlugin):
 
         # Books identified before Beets' own lookup, by the paths of their files
         self.auto_matches = {}
+        # Storytel's search results for the books it was asked about, by the id given to them here
+        self.storytel_books = {}
         # What the files' tags were before an automatic match filled them in
         self.original_tags = {}
         self._identifier = None
@@ -197,6 +218,12 @@ class Audible(MetadataSourcePlugin):
 
         self._log.debug(f"Searching Audible for {query} in the '{region}' region")
         albums = self.get_albums(query, region)
+        if not albums:
+            for other_region in self.regions_for(items[0])[1:]:
+                self._log.debug(f"Nothing in '{region}', searching Audible for {query} in '{other_region}'")
+                albums = self.get_albums(query, other_region)
+                if albums:
+                    break
         for a in albums:
             is_chapter_data_accurate = a.is_chapter_data_accurate
             punctuation = r"[^\w\s\d]"
@@ -284,37 +311,57 @@ class Audible(MetadataSourcePlugin):
             return
         try:
             evidence = gather_evidence(items)
-            region = get_item_region(items[0]) or self.config["region"].get()
-            verdict = self.identify_book(evidence, region)
+            verdict = self.identify_book(evidence, self.regions_for(items[0]))
             if not verdict.confident:
                 self._log.info(f"Could not identify '{evidence.folder}' automatically: {verdict.reason}")
                 return
-            album_info = self.get_album_info(verdict.asin, region)
+            album_info = self.get_album_info(verdict.asin, verdict.candidate.region)
         except Exception:
             self._log.warning("Automatic matching failed, falling back to a normal search", exc_info=True)
             return
         self._log.info(
             f"Identified '{evidence.folder}' as '{album_info.album}' by {album_info.artist} "
-            f"[{album_info.album_id}]: {verdict.reason}"
+            f"[{describe_origin(verdict.candidate)}]: {verdict.reason}"
         )
         self.apply_auto_match(items, album_info)
 
-    def identify_book(self, evidence: Evidence, region: str) -> Verdict:
-        """Finds the one Audible book a folder is, or says why it could not be settled."""
+    def regions_for(self, item) -> list[str]:
+        """The Audible regions to look in for a book, in order. A region set on the book itself is the only one."""
+        own = get_item_region(item)
+        if own:
+            return [own]
+        regions = [self.config["region"].get(), *self.config["fallback_regions"].as_str_seq()]
+        return [r for r in dict.fromkeys(regions) if r in AUDIBLE_REGIONS]
+
+    def identify_book(self, evidence: Evidence, regions: list[str] | str) -> Verdict:
+        """
+        Finds the one book a folder is, or says why it could not be settled.
+
+        Catalogues are tried in order and the first to hold a clear match wins: Audible in each
+        region, then Storytel. Later ones are only asked when the earlier ones settled nothing.
+        """
+        regions = [regions] if isinstance(regions, str) else regions
+        places = [("audible", r) for r in regions]
+        if self.config["storytel"]:
+            places.append(STORYTEL)
         candidates: dict[str, Candidate] = {}
 
         asin = find_asin(evidence.texts())
         if asin:
-            with suppress(Exception):
-                book = Candidate.from_audible_product(get_audible_product(asin, region))
-                candidates[book.asin] = book
-                fit = duration_fit(evidence.duration_sec, book.runtime_min)
-                if fit != "mismatch":
-                    return Verdict(asin=book.asin, reason=f"the ASIN is in the file names or tags (length: {fit})")
+            for region in regions:
+                with suppress(Exception):
+                    book = Candidate.from_audible_product(get_audible_product(asin, region), region)
+                    candidates[book.asin] = book
+                    fit = duration_fit(evidence.duration_sec, book.runtime_min)
+                    if fit != "mismatch":
+                        return Verdict(candidate=book, reason=f"the ASIN is in the file names or tags (length: {fit})")
+                    break
 
-        verdict = Verdict(reason="Audible's search returned nothing for the file names or tags")
-        for search in build_queries(evidence)[:MAX_SEARCHES]:
-            if self.search_candidates(search, region, candidates):
+        verdict = Verdict(reason="no catalogue returned anything for the file names or tags")
+        searches = build_queries(evidence)
+        for index, place in enumerate(places):
+            limit = MAX_SEARCHES if index == 0 else MAX_FALLBACK_SEARCHES
+            if self.search_place(searches[:limit], place, candidates):
                 verdict = judge(list(candidates.values()), evidence)
                 if verdict.confident:
                     return verdict
@@ -338,31 +385,48 @@ class Audible(MetadataSourcePlugin):
                 {"title": answer.title, "author": answer.author} if answer.author else {"title": answer.title}
             )
         searches += [{"keywords": q} for q in answer.search_queries]
+        deciphered = Evidence(album=answer.title, artist=answer.author, duration_sec=evidence.duration_sec)
         found_more = False
-        for search in searches[:4]:
-            found_more = self.search_candidates(search, region, candidates) or found_more
+        for place in places:
+            if not self.search_place(searches[:MAX_FALLBACK_SEARCHES], place, candidates):
+                continue
+            found_more = True
+            if answer.title:
+                # The deciphered title can be checked against the new results like any tag
+                checked = judge(list(candidates.values()), deciphered)
+                if checked.confident:
+                    return Verdict(
+                        candidate=checked.candidate,
+                        reason=f"the model read the name as '{answer.title}'; {checked.reason}",
+                    )
         if not found_more:
             return verdict
-        if answer.title:
-            # The deciphered title can be checked against the new results like any tag
-            deciphered = Evidence(album=answer.title, artist=answer.author, duration_sec=evidence.duration_sec)
-            checked = judge(list(candidates.values()), deciphered)
-            if checked.confident:
-                return Verdict(
-                    asin=checked.asin, reason=f"the model read the name as '{answer.title}'; {checked.reason}"
-                )
         ranked = rank_by_duration(candidates.values(), evidence)
         answer = identifier.identify(evidence, ranked)
         if answer is None:
             return verdict
         return accept_ai_choice(answer.chosen_asin, answer.confidence, ranked, evidence)
 
+    def search_place(self, searches: list[dict], place: tuple[str, str], candidates: dict) -> bool:
+        """Runs the searches against one catalogue, adding its books to `candidates`. Returns whether any were new."""
+        source, region = place
+        added = False
+        if source == "storytel":
+            # Storytel matches a query against titles, so the author must stay out of it
+            titles = dict.fromkeys(s.get("title") or s.get("keywords") for s in searches)
+            for title in titles:
+                added = self.search_storytel_candidates(title, candidates) or added
+            return added
+        for search in searches:
+            added = self.search_candidates(search, region, candidates) or added
+        return added
+
     def search_candidates(self, search: dict, region: str, candidates: dict) -> bool:
         """Runs one Audible search and adds its released books to `candidates`. Returns whether any were new."""
         try:
             products = search_audible_products(search, region).get("products") or []
         except Exception:
-            self._log.debug(f"Audible search failed for {search}", exc_info=True)
+            self._log.debug(f"Audible search failed for {search} in '{region}'", exc_info=True)
             return False
         today = datetime.datetime.now().strftime("%Y-%m-%d")
         added = False
@@ -370,9 +434,26 @@ class Audible(MetadataSourcePlugin):
             if (product.get("release_date") or "") > today or not product.get("title"):
                 continue
             if product["asin"] not in candidates:
-                candidates[product["asin"]] = Candidate.from_audible_product(product)
+                candidates[product["asin"]] = Candidate.from_audible_product(product, region)
                 added = True
-        self._log.debug(f"Audible search {search} returned {len(products)} books")
+        self._log.debug(f"Audible search {search} in '{region}' returned {len(products)} books")
+        return added
+
+    def search_storytel_candidates(self, title: str, candidates: dict) -> bool:
+        """Runs one Storytel search and adds its audiobooks to `candidates`. Returns whether any were new."""
+        try:
+            entries = search_storytel(title, self.config["storytel_locale"].as_str())
+        except Exception:
+            self._log.debug(f"Storytel search failed for {title!r}", exc_info=True)
+            return False
+        added = False
+        for entry in entries:
+            book_id = storytel_id(entry)
+            if book_id not in candidates:
+                self.storytel_books[book_id] = entry
+                candidates[book_id] = Candidate.from_storytel_book(entry)
+                added = True
+        self._log.debug(f"Storytel search {title!r} returned {len(entries)} audiobooks")
         return added
 
     def get_identifier(self) -> BookIdentifier | None:
@@ -396,7 +477,9 @@ class Audible(MetadataSourcePlugin):
             self.config["match_chapters"]
             and len(tracks) == len(ordered)
             and all(
-                abs(item.length - track.length)
+                # A track without a length stands for a whole book with no chapter data
+                track.length is None
+                or abs(item.length - track.length)
                 <= max(CHAPTER_ALIGNMENT_GRACE_SEC, track.length * CHAPTER_ALIGNMENT_RATIO)
                 for item, track in zip(ordered, tracks, strict=True)
             )
@@ -556,7 +639,13 @@ class Audible(MetadataSourcePlugin):
     def get_album_info(self, asin, region) -> AlbumInfo:
         """Returns an AlbumInfo object for a book given its asin."""
 
-        (book, chapters) = get_book_info(asin, region, self.config["source"].as_choice(METADATA_SOURCES))
+        if asin in self.storytel_books:
+            book = book_from_storytel(self.storytel_books[asin], STORYTEL_SITE)
+            chapters = BookChapters.unavailable(asin, book.runtime_length_min)
+        else:
+            (book, chapters) = get_book_info(asin, region, self.config["source"].as_choice(METADATA_SOURCES))
+        # Only Audible's ids go in the ASIN tag: players look books up by it
+        audible_asin = asin if book.url is None else None
 
         title = book.title
         subtitle = book.subtitle
@@ -613,12 +702,12 @@ class Audible(MetadataSourcePlugin):
         cover_url = book.image_url
         genres = [g.name for g in book.genres]
 
-        album_url = get_audible_album_url(asin, book.region)
+        album_url = book.url or get_audible_album_url(asin, book.region)
         region = book.region
 
         common_attributes = {
             "artist_id": None,
-            "asin": asin,
+            "asin": audible_asin,
             "album_sort": album_sort,
             "grouping": content_group_description,
             "genres": genres,
@@ -627,7 +716,7 @@ class Audible(MetadataSourcePlugin):
             "comments": description,
             "data_source": self.data_source,
             "subtitle": subtitle,
-            "catalognum": asin,
+            "catalognum": audible_asin,
             "album_url": album_url,
             "region": region,
         }
@@ -655,7 +744,8 @@ class Audible(MetadataSourcePlugin):
                     title=title,
                     medium=1,
                     artist=artists,
-                    length=chapters.runtime_length_sec,
+                    # The runtime is only known to the minute, too coarse to compare a file against
+                    length=None,
                     **track_attributes,
                 )
             ]
@@ -741,7 +831,9 @@ class Audible(MetadataSourcePlugin):
             if task.choice_flag not in (importer.Action.APPLY, importer.Action.RETAG):
                 return
 
-            cover_url = self.cover_art_urls.get(task.album.asin)
+            cover_url = self.cover_art_urls.get(task.album.asin) or self.cover_art_urls.get(
+                getattr(task.match.info, "album_id", None) if getattr(task, "match", None) else None
+            )
             author = task.album.albumartist
             title = task.album.album
             if not cover_url:
@@ -901,3 +993,10 @@ def rank_by_duration(candidates, evidence: Evidence) -> list[Candidate]:
     if not evidence.duration_sec:
         return list(candidates)
     return sorted(candidates, key=lambda c: abs(c.runtime_min * 60 - evidence.duration_sec) if c.runtime_min else 1e12)
+
+
+def describe_origin(candidate: Candidate) -> str:
+    """Says where an identified book was found, for the log."""
+    if candidate.source == "storytel":
+        return f"Storytel {candidate.asin.removeprefix('storytel-')}"
+    return f"{candidate.asin}, Audible {candidate.region}".rstrip(", ")

@@ -77,6 +77,8 @@ class Book:
     tags: list[Tag]  # may be an empty list
     title: str
     region: str | None
+    # Where the book can be found, for books that are not on Audible
+    url: str | None = None
 
     def __init__(
         self,
@@ -213,6 +215,44 @@ class Book:
             title=p["title"],
             region=region,
         )
+
+
+def book_from_storytel(entry: dict, site: str) -> Book:
+    """
+    Creates a `Book` from one entry of Storytel's search results that has an audio edition.
+
+    `asin` holds Storytel's own id for the book, prefixed so it can never be taken for an Audible one.
+    """
+    book, abook = entry["book"], entry["abook"]
+    series = book.get("series") or []
+    order = book.get("seriesOrder")
+    category = book.get("category") or {}
+    description = abook.get("description") or ""
+    cover = book.get("largeCover") or book.get("cover") or ""
+    result = Book(
+        asin=f"storytel-{book['consumableId']}",
+        authors=[Author(asin=None, name=a["name"]) for a in book.get("authors") or []],
+        description=description,
+        format_type="abridged" if book.get("abridged") else "unabridged",
+        genres=[Genre(asin=str(category.get("id")), name=category["title"])] if category.get("title") else [],
+        image_url=f"{site}{cover}" if cover and "nocover" not in cover else None,
+        language=(book.get("language") or {}).get("name") or "",
+        narrators=[Narrator(name=n["name"]) for n in abook.get("narrators") or []],
+        publisher=(abook.get("publisher") or {}).get("name") or "",
+        release_date=abook.get("releaseDateFormat") or "",
+        runtime_length_min=round((abook.get("length") or 0) / 60000),
+        series=Series(asin=None, name=series[0]["name"], position=str(order) if order else None)
+        if series and series[0].get("name")
+        else None,
+        subtitle=None,
+        summary_html=description,
+        summary_markdown=_normalize_markdown(description),
+        tags=[],
+        title=book.get("name") or "",
+        region=None,
+    )
+    result.url = entry.get("shareUrl")
+    return result
 
 
 def _normalize_markdown(markdown: str) -> str:

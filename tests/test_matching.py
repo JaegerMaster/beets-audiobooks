@@ -116,7 +116,7 @@ def test_the_right_length_under_the_wrong_title_is_not_matched():
     assert not judge([NOISE_OF_WAR], evidence).confident
 
 
-def test_files_of_unknown_length_are_never_matched_automatically():
+def test_files_of_unknown_length_are_not_matched_on_the_title_alone():
     assert not judge([NOISE_OF_WAR], Evidence(folder="The Noise of War")).confident
 
 
@@ -157,3 +157,23 @@ def test_a_model_pick_is_refused_otherwise(asin, confidence, minutes):
     evidence = Evidence(folder="vbd.ss02", duration_sec=minutes * 60)
 
     assert not accept_ai_choice(asin, confidence, [NOISE_OF_WAR], evidence).confident
+
+
+def test_without_a_length_the_title_author_and_narrator_together_are_enough():
+    evidence = Evidence(folder="The Noise of War - Vincent Davis - read by Joshua Saxon")
+
+    verdict = judge([NOISE_OF_WAR], evidence)
+
+    assert verdict.asin == "B07X1MD5ZG"
+    assert "author and narrator" in verdict.reason
+
+
+@pytest.mark.parametrize("folder", ["The Noise of War - Vincent Davis", "The Noise of War - read by Joshua Saxon"])
+def test_without_a_length_a_missing_author_or_narrator_leaves_it_undecided(folder):
+    assert not judge([NOISE_OF_WAR], Evidence(folder=folder)).confident
+
+
+def test_names_never_outweigh_a_length_that_disagrees():
+    evidence = Evidence(folder="The Noise of War - Vincent Davis - read by Joshua Saxon", duration_sec=200 * 60)
+
+    assert not judge([NOISE_OF_WAR], evidence).confident

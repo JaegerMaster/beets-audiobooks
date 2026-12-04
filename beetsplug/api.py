@@ -31,6 +31,8 @@ METADATA_SOURCES = ("audible", "audnex")
 AUDIBLE_REGIONS_SUFFIXES = {k: tldextract.extract(v).suffix for k, v in AUDIBLE_ENDPOINTS.items()}
 AUDIBLE_SUFFIXES_REGIONS = {v: k for k, v in AUDIBLE_REGIONS_SUFFIXES.items()}
 AUDNEX_ENDPOINT = "https://api.audnex.us"
+STORYTEL_SEARCH_ENDPOINT = "https://www.storytel.com/api/search.action"
+STORYTEL_SITE = "https://www.storytel.com"
 GOODREADS_ENDPOINT = "https://www.goodreads.com/search/index.xml"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_9_3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
@@ -66,6 +68,19 @@ def get_audible_product(asin: str, region: str) -> dict:
     """Fetches one product in the same shape a search returns it."""
     query = parse.urlencode({"response_groups": SEARCH_RESPONSE_GROUPS})
     return json.loads(make_request(f"{AUDIBLE_ENDPOINTS[region]}/{asin}?{query}"))["product"]
+
+
+def search_storytel(title: str, locale: str = "en") -> list[dict]:
+    """
+    Searches Storytel's catalogue and returns the entries that have an audio edition.
+
+    This is the search behind Storytel's own site, not a documented API. It matches on the
+    title or on the author, not on both in one query, so search it by title. Which catalogue
+    answers depends on `locale`: without one, the Swedish catalogue does.
+    """
+    query = parse.urlencode({"q": title, "request_locale": locale})
+    response = json.loads(make_request(f"{STORYTEL_SEARCH_ENDPOINT}?{query}"))
+    return [b for b in response.get("books") or [] if b.get("abook") and b.get("book")]
 
 
 def search_goodreads(api_key: str, keywords: str) -> ET.Element:

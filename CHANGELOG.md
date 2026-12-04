@@ -5,6 +5,8 @@
 ### Feat
 
 - Automatic matching: books are identified from file and folder names, tags and the total length of the files before Beets compares anything, so untagged or badly tagged books can be applied without a prompt. See "Automatic matching" in the readme. Turn it off with `auto_match: false`.
+- Books missing from the configured Audible region are looked for in `fallback_regions` (default `uk`, `ca`, `in`, `au`), both by automatic matching and by the ordinary search.
+- Books on no Audible region are looked for on Storytel and tagged from it. Turn it off with `storytel: false`.
 - Optional AI step for names that plain matching cannot read. Install `beets-audible[ai]` and set `ai_api_key` or `ANTHROPIC_API_KEY`.
 - Book details and chapters are now fetched directly from Audible's API instead of through Audnex, which was failing for a noticeable share of books. Set `source: audnex` to get the previous behaviour.
 - A book whose chapter data is unavailable (a podcast, for example) is no longer discarded as a candidate. It is tagged from its book details, with tracks taken from the files.

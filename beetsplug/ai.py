@@ -24,8 +24,9 @@ are often incomplete, abbreviated or mangled: underscores and dots instead of sp
 scene-release style names, initials for the author, a series code and number instead of a title, \
 track numbers, bitrates. Your job is to work out which book it is, as a knowledgeable person would.
 
-You are given what is known about the files and a list of candidate books that Audible's search \
-returned (possibly empty). Reply with:
+You are given what is known about the files and a list of candidate books that catalogue searches \
+returned (possibly empty). Most come from Audible, in one or more of its regions; some may come from \
+Storytel, and their asin starts with "storytel-". Reply with:
 
 - title, author: your best reading of which book the files are, in their usual published form. \
 Leave a field empty if you genuinely cannot tell.

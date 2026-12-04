@@ -75,6 +75,7 @@ def test_the_request_holds_the_files_and_the_candidates_and_nothing_else():
             "runtime_min": 1736,
             "release_date": "2009-03-09",
             "language": "english",
+            "source": "audible",
         }
     ]
 
@@ -144,15 +145,24 @@ def plugin(shared_plugin, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     shared_plugin._identifier = None
     shared_plugin.config["ai_match"] = True
+    shared_plugin.config["storytel"] = True
+    shared_plugin.storytel_books.clear()
+    # Nothing here may reach the network: Storytel finds nothing unless a test says otherwise
+    monkeypatch.setattr(audible_module, "search_storytel", lambda title, locale="en": [])
     return shared_plugin
 
 
-def searches_returning(monkeypatch, results: dict) -> list:
-    """Stands in for Audible's search. `results` maps a search's title or keywords to its products."""
+def searches_returning(monkeypatch, results: dict, region: str = "us") -> list:
+    """
+    Stands in for Audible's search. `results` maps a search's title or keywords to its products,
+    and only `region` has them: every other region finds nothing.
+    """
     made = []
 
-    def fake(search, region, num_results=10):
-        made.append(search)
+    def fake(search, search_region, num_results=10):
+        made.append({**search, "region": search_region} if search_region != "us" else search)
+        if search_region != region:
+            return {"products": []}
         return {"products": results.get(search.get("title") or search.get("keywords"), [])}
 
     monkeypatch.setattr(audible_module, "search_audible_products", fake)
@@ -220,3 +230,105 @@ def test_an_asin_in_the_folder_name_is_looked_up_directly(plugin, monkeypatch):
 
     assert verdict.asin == "B002V5GLQ4"
     assert made == []
+
+
+# ------------------------- other regions and other catalogues ------------------------- #
+
+# One entry of Storytel's search results for "Kafan", trimmed
+KAFAN = {
+    "abook": {
+        "description": "A story by Premchand.",
+        "isbn": "9789353371913",
+        "length": 1179000,
+        "narrators": [{"id": 113400, "name": "Vinod Sharma"}],
+        "publisher": {"id": 955, "name": "Storyside IN"},
+        "releaseDateFormat": "2018-10-12",
+    },
+    "book": {
+        "abridged": 0,
+        "authors": [{"id": 56353, "name": "Premchand"}],
+        "category": {"id": 9, "title": "Classics"},
+        "consumableId": "312751",
+        "language": {"isoValue": "hi", "name": "Hindi"},
+        "largeCover": "/images/320x320/0000624067.jpg",
+        "name": "Kafan",
+        "series": [],
+        "seriesOrder": 0,
+    },
+    "shareUrl": "https://www.storytel.com/in/en/books/kafan-312751",
+}
+KAFAN_FILES = Evidence(folder="Kafan", file_names=["Kafan.mp3"], duration_sec=1179, file_count=1)
+
+
+def test_a_book_missing_from_the_first_region_is_found_in_the_next(plugin, monkeypatch):
+    made = searches_returning(monkeypatch, {"Brandon Sanderson The Well of Ascension": [WELL]}, region="uk")
+    evidence = Evidence(folder="Brandon Sanderson - The Well of Ascension", duration_sec=1736 * 60, file_count=2)
+
+    verdict = plugin.identify_book(evidence, ["us", "uk", "ca"])
+
+    assert (verdict.asin, verdict.candidate.region) == ("B002V5GLQ4", "uk")
+    assert not any(search.get("region") == "ca" for search in made)
+
+
+def test_later_regions_are_not_asked_once_the_first_has_the_book(plugin, monkeypatch):
+    made = searches_returning(monkeypatch, {"Brandon Sanderson The Well of Ascension": [WELL]})
+    evidence = Evidence(folder="Brandon Sanderson - The Well of Ascension", duration_sec=1736 * 60, file_count=2)
+
+    verdict = plugin.identify_book(evidence, ["us", "uk"])
+
+    assert verdict.candidate.region == "us"
+    assert not any("region" in search for search in made)
+
+
+def test_regions_are_the_configured_one_then_the_fallbacks_without_repeats(plugin):
+    plugin.config["region"] = "us"
+    plugin.config["fallback_regions"] = ["uk", "us", "ca", "nowhere"]
+    item = SimpleNamespace(keys=lambda computed=True: [], album_url=None)
+
+    assert plugin.regions_for(item) == ["us", "uk", "ca"]
+
+
+def test_a_book_on_no_audible_region_is_found_on_storytel(plugin, monkeypatch):
+    searches_returning(monkeypatch, {})
+    monkeypatch.setattr(
+        audible_module, "search_storytel", lambda title, locale="en": [KAFAN] if title == "Kafan" else []
+    )
+
+    verdict = plugin.identify_book(KAFAN_FILES, ["us", "uk"])
+
+    assert verdict.asin == "storytel-312751"
+    assert verdict.candidate.source == "storytel"
+
+
+def test_a_storytel_book_is_tagged_from_storytel_without_an_asin(plugin, monkeypatch):
+    searches_returning(monkeypatch, {})
+    monkeypatch.setattr(audible_module, "search_storytel", lambda title, locale="en": [KAFAN])
+    verdict = plugin.identify_book(KAFAN_FILES, ["us"])
+
+    info = plugin.get_album_info(verdict.asin, verdict.candidate.region)
+
+    assert (info.album, info.artist, info.label, info.year) == ("Kafan", "Premchand", "Storyside IN", 2018)
+    assert info.asin is None
+    assert info.album_url == "https://www.storytel.com/in/en/books/kafan-312751"
+    assert info.cover_url == "https://www.storytel.com/images/320x320/0000624067.jpg"
+    assert info.genres == ["Classics"]
+    assert info.tracks[0].composers == ["Vinod Sharma"]
+
+
+def test_storytel_is_not_asked_when_switched_off(plugin, monkeypatch):
+    searches_returning(monkeypatch, {})
+    asked = []
+    monkeypatch.setattr(audible_module, "search_storytel", lambda title, locale="en": asked.append(title) or [KAFAN])
+    plugin.config["storytel"] = False
+
+    assert not plugin.identify_book(KAFAN_FILES, ["us"]).confident
+    assert asked == []
+
+
+def test_storytel_entries_without_an_audio_edition_are_ignored(monkeypatch):
+    from beetsplug import api
+
+    response = {"books": [KAFAN, {**KAFAN, "abook": None}]}
+    monkeypatch.setattr(api, "make_request", lambda url: json.dumps(response).encode())
+
+    assert len(api.search_storytel("Kafan")) == 1
