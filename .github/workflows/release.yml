@@ -31,6 +31,8 @@ jobs:
         run: uv run ruff format --check
       - name: Run Ruff lint check
         run: uv run ruff check
+      - name: Run tests
+        run: uv run pytest
       - name: Build distributions
         run: uv build
       - name: Upload build artifacts
@@ -40,28 +42,9 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  publish_pypi:
-    name: Publish to PyPI
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-    environment:
-      name: PyPI
-    steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v5
-        with:
-          name: dist
-          path: dist
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true
-
   github_release:
     name: Create GitHub release
-    needs: publish_pypi
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write

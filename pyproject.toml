@@ -1,11 +1,14 @@
 [project]
-name = "beets-audible"
-version = "1.7.1"
-description = "Beets plugin for audiobook management"
+name = "beets-audiobooks"
+version = "2.0.0"
+description = "Beets plugin that identifies, tags and chapter-marks audiobooks"
 authors = [
     { name = "Dickson Tan", email = "dickson.tan.2013@gmail.com" }
 ]
-keywords = ["beets", "audible"]
+maintainers = [
+    { name = "JaegerMaster" }
+]
+keywords = ["beets", "audible", "audiobooks", "storytel", "chapters"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Topic :: Multimedia :: Sound/Audio",
@@ -71,8 +74,8 @@ select = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Neurrone/beets-audible"
-Documentation = "https://github.com/Neurrone/beets-audible"
-Repository = "https://github.com/Neurrone/beets-audible"
-Issues = "https://github.com/Neurrone/beets-audible/issues"
-Changelog = "https://github.com/Neurrone/beets-audible/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/JaegerMaster/beets-audiobooks"
+Documentation = "https://github.com/JaegerMaster/beets-audiobooks"
+Repository = "https://github.com/JaegerMaster/beets-audiobooks"
+Issues = "https://github.com/JaegerMaster/beets-audiobooks/issues"
+Changelog = "https://github.com/JaegerMaster/beets-audiobooks/blob/main/CHANGELOG.md"

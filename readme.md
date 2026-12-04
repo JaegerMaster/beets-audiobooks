@@ -1,4 +1,4 @@
-# Beets-audible: Organize Your Audiobook Collection With Beets
+# Beets-audiobooks: Organize Your Audiobook Collection With Beets
 
 This is a plugin that lets [Beets](https://beets.io) manage an audiobook collection. Point it at a folder of audiobooks and it will:
 
@@ -8,7 +8,9 @@ This is a plugin that lets [Beets](https://beets.io) manage an audiobook collect
 - **leave each book as one file with chapter marks in it**, joining multi-file books without re-encoding;
 - **file it** in a folder layout that Plex, Audiobookshelf and Booksonic understand.
 
-This repository is a fork of [Neurrone/beets-audible](https://github.com/Neurrone/beets-audible). It differs from the original in four ways: book details come from Audible's own API instead of the [Audnex API](https://github.com/laxamentumtech/audnexus) (still available with `source: audnex`), books are identified automatically, other Audible regions and Storytel are searched as fallbacks, and chapter marks are written into the files. `pip install beets-audible` installs the original, not this fork.
+This project began as a fork of [Neurrone/beets-audible](https://github.com/Neurrone/beets-audible) and is now developed separately as `beets-audiobooks`. It differs from the original in four ways: book details come from Audible's own API instead of the [Audnex API](https://github.com/laxamentumtech/audnexus) (still available with `source: audnex`), books are identified automatically, other Audible regions and Storytel are searched as fallbacks, and chapter marks are written into the files.
+
+Inside Beets the plugin is still called `audible`, so a config written for the original keeps working. For the same reason the two cannot be installed together: run `pip uninstall beets-audible` before installing this one.
 
 ## Contents
 
@@ -28,17 +30,25 @@ This repository is a fork of [Neurrone/beets-audible](https://github.com/Neurron
 
 You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to join multi-file books and to write chapter marks into M4B/M4A files). To run from source instead, see [development setup](development.md).
 
-1. Install the plugin from this repository:
+1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "git+https://github.com/JaegerMaster/beets-audible.git"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.0/beets_audiobooks-2.0.0-py3-none-any.whl"
    ```
 
-   To also use the optional AI step of automatic matching, install it with the `ai` extra:
+   Or install the current state of the `main` branch:
 
    ```sh
-   pip install "beets-audible[ai] @ git+https://github.com/JaegerMaster/beets-audible.git"
+   pip install "git+https://github.com/JaegerMaster/beets-audiobooks.git"
    ```
+
+   To also use the optional AI step of automatic matching, add the `ai` extra:
+
+   ```sh
+   pip install "beets-audiobooks[ai] @ git+https://github.com/JaegerMaster/beets-audiobooks.git"
+   ```
+
+   If the original `beets-audible`, or an earlier install of this project under that name, is present, remove it first with `pip uninstall beets-audible`.
 
 2. Set up a Beets config for audiobooks, separate from any music library. Copy [`config.yaml.example`](config.yaml.example) to your Beets config location (`beet config -p` prints it) and change the paths. See [Configuration](#configuration).
 
@@ -66,7 +76,7 @@ Running Beets in Docker makes it easy to keep an installation dedicated to audio
      beets:
        # pinning because of breaking changes in the lscr.io images even on the same minor version
        image: lscr.io/linuxserver/beets:2.14.0-ls352
-       container_name: beets-audible
+       container_name: beets-audiobooks
        environment:
          # Update as needed
          - PUID=1000
@@ -86,10 +96,10 @@ Running Beets in Docker makes it easy to keep an installation dedicated to audio
    ```sh
    #!/bin/bash
    echo "Installing dependencies..."
-   pip install --no-cache-dir "git+https://github.com/JaegerMaster/beets-audible.git"
+   pip install --no-cache-dir "git+https://github.com/JaegerMaster/beets-audiobooks.git"
    ```
 
-   If `pip` reports that `git` is missing, install from the archive instead: `pip install --no-cache-dir "https://github.com/JaegerMaster/beets-audible/archive/refs/heads/main.zip"`.
+   If `pip` reports that `git` is missing, install from the archive instead: `pip install --no-cache-dir "https://github.com/JaegerMaster/beets-audiobooks/archive/refs/heads/main.zip"`.
 
 4. Spin up the container: `docker compose up -d`
 5. Copy [`config.yaml.example`](config.yaml.example) to `config/config.yaml`, add `web` to its `plugins` line, and adjust it.
@@ -185,7 +195,7 @@ One part of a book split across several folders is never matched automatically.
 ### Setting up the AI step
 
 ```sh
-pip install "beets-audible[ai] @ git+https://github.com/JaegerMaster/beets-audible.git"
+pip install "beets-audiobooks[ai] @ git+https://github.com/JaegerMaster/beets-audiobooks.git"
 ```
 
 Then set `ai_api_key` in the plugin's config or export `ANTHROPIC_API_KEY`. Without a key, or with `ai_match: false`, steps 1 to 3 still run.

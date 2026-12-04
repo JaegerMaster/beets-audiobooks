@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v2.0.0 (2026-12-04)
+
+First release as `beets-audiobooks`. The project was forked from `beets-audible` 1.7.1 and is now developed and versioned separately. Inside Beets the plugin is still called `audible`, so existing configs keep working, but the two packages cannot be installed together: run `pip uninstall beets-audible` first.
 
 ### Feat
 

@@ -1,4 +1,4 @@
-# Example Beets configuration for an audiobook library managed with beets-audible.
+# Example Beets configuration for an audiobook library managed with beets-audiobooks.
 #
 # Copy this to your Beets config location (run `beet config -p` to see where that is) and
 # change the paths. Keep this library separate from a music library: use its own config
@@ -76,7 +76,7 @@ audible:
   auto_match: true
 
   # Let an AI model read the names that plain matching cannot. Only active once a key is set
-  # and the extra is installed: pip install "beets-audible[ai] @ git+https://github.com/JaegerMaster/beets-audible.git"
+  # and the extra is installed: pip install "beets-audiobooks[ai] @ git+https://github.com/JaegerMaster/beets-audiobooks.git"
   ai_match: true
   # ai_api_key: sk-ant-... # or export ANTHROPIC_API_KEY instead and leave this out
   ai_model: claude-haiku-5-5

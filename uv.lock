@@ -92,8 +92,8 @@ wheels = [
 ]
 
 [[package]]
-name = "beets-audible"
-version = "1.7.1"
+name = "beets-audiobooks"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "beets" },

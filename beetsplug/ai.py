@@ -116,7 +116,7 @@ class BookIdentifier:
             except ImportError:
                 self._disable(
                     "an API key is set but the 'anthropic' package is not installed. "
-                    "Install it with: pip install 'beets-audible[ai]'"
+                    "Install it with: pip install 'beets-audiobooks[ai]'"
                 )
                 return None
             self._client = anthropic.Anthropic(api_key=self.api_key, timeout=60.0)
