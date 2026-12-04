@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 import mediafile
 import yaml
 from beets import config as beets_config
-from beets import importer, ui, util
+from beets import importer, metadata_plugins, ui, util
 from beets.autotag.distance import distance
 from beets.autotag.hooks import AlbumInfo, TrackInfo
 from beets.autotag.match import assign_items
@@ -53,6 +53,9 @@ MAX_SEARCHES = 6
 # The same, for each catalogue tried after the first
 MAX_FALLBACK_SEARCHES = 3
 STORYTEL = ("storytel", "")
+# What Beets shows as the source of a book that did not come from Audible
+STORYTEL_DATA_SOURCE = "Storytel"
+OTHER_DATA_SOURCES = (STORYTEL_DATA_SOURCE,)
 # How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
 CHAPTER_ALIGNMENT_GRACE_SEC = 5
 CHAPTER_ALIGNMENT_RATIO = 0.03
@@ -63,6 +66,7 @@ class Audible(MetadataSourcePlugin):
 
     def __init__(self):
         super().__init__()
+        _share_penalty_with(self, OTHER_DATA_SOURCES)
 
         self.config.add(
             {
@@ -714,7 +718,7 @@ class Audible(MetadataSourcePlugin):
             "series_name": series_name,
             "series_position": series_position,
             "comments": description,
-            "data_source": self.data_source,
+            "data_source": self.data_source if book.url is None else STORYTEL_DATA_SOURCE,
             "subtitle": subtitle,
             "catalognum": audible_asin,
             "album_url": album_url,
@@ -884,7 +888,7 @@ class Audible(MetadataSourcePlugin):
 
     def on_album_matched(self, match) -> None:
         """Adjust final album matches to align tracks with imported files where needed."""
-        if match.info.data_source != self.data_source:
+        if match.info.data_source not in (self.data_source, *OTHER_DATA_SOURCES):
             return
 
         # AlbumMatch carries matched and unmatched items separately; use both so
@@ -993,6 +997,25 @@ def rank_by_duration(candidates, evidence: Evidence) -> list[Candidate]:
     if not evidence.duration_sec:
         return list(candidates)
     return sorted(candidates, key=lambda c: abs(c.runtime_min * 60 - evidence.duration_sec) if c.runtime_min else 1e12)
+
+
+def _share_penalty_with(plugin, data_sources) -> None:
+    """Has Beets treat these source names as this plugin's own when it scores a match.
+
+    Beets looks the penalty for a change of source up by name and charges its default, which is enough
+    to stop a match being applied by itself, for a name no plugin answers to.
+    """
+    lookup = metadata_plugins.get_penalty
+    if getattr(lookup, "audible_sources", None) == tuple(data_sources):
+        return
+
+    def get_penalty(data_source):
+        if data_source in data_sources:
+            return plugin.data_source_mismatch_penalty
+        return lookup(data_source)
+
+    get_penalty.audible_sources = tuple(data_sources)
+    metadata_plugins.get_penalty = get_penalty
 
 
 def describe_origin(candidate: Candidate) -> str:

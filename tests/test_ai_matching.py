@@ -315,6 +315,24 @@ def test_a_storytel_book_is_tagged_from_storytel_without_an_asin(plugin, monkeyp
     assert info.tracks[0].composers == ["Vinod Sharma"]
 
 
+def test_a_storytel_book_is_shown_as_coming_from_storytel_at_no_cost_to_its_score(plugin, monkeypatch):
+    from beets import metadata_plugins
+
+    searches_returning(monkeypatch, {})
+    monkeypatch.setattr(audible_module, "search_storytel", lambda title, locale="en": [KAFAN])
+    verdict = plugin.identify_book(KAFAN_FILES, ["us"])
+
+    info = plugin.get_album_info(verdict.asin, "us")
+
+    assert info.data_source == "Storytel"
+    assert all(track.data_source == "Storytel" for track in info.tracks)
+    # A name no plugin answers to costs Beets' default penalty, which would stop the match applying itself,
+    # so Storytel is charged whatever the user set for this plugin (the readme's 0.0)
+    monkeypatch.setitem(plugin.__dict__, "data_source_mismatch_penalty", 0.0)
+    assert metadata_plugins.get_penalty("Storytel") == 0.0
+    assert metadata_plugins.get_penalty("Somewhere Else") == 0.5
+
+
 def test_storytel_is_not_asked_when_switched_off(plugin, monkeypatch):
     searches_returning(monkeypatch, {})
     asked = []
