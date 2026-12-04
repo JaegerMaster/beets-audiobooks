@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.7 (2026-12-04)
+## v2.1.0 (2026-12-04)
 
 A review of the code before wider use. No change in behaviour for a normal import.
 
