@@ -1,3 +1,4 @@
+import pathlib
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -265,3 +266,23 @@ def test_files_being_worked_on_are_kept_looking_unfinished(tmp_path, monkeypatch
 def test_an_unsupported_format_is_refused(tmp_path):
     with pytest.raises(chapters.ChapterError):
         chapters.write_marks(str(tmp_path / "book.flac"), MARKS, 8000, FFMPEG)
+
+
+@needs_ffmpeg
+def test_an_m4b_can_be_rewritten_outside_the_folder_it_lives_in(tmp_path):
+    # A program watching the library folder then never sees the half-written copy
+    library, work = tmp_path / "library", tmp_path / "work"
+    library.mkdir()
+    work.mkdir()
+    path = make_audio(library / "book.m4b", 8, ["-c:a", "aac", "-b:a", "32k"])
+    seen = {}
+
+    def finish(copy):
+        seen["copy_folder"] = str(pathlib.Path(copy).parent)
+        seen["library"] = [p.name for p in library.iterdir()]
+
+    chapters.write_marks(path, MARKS, 8000, FFMPEG, before_replace=finish, workdir=str(work))
+
+    assert seen == {"copy_folder": str(work), "library": ["book.m4b"]}
+    assert chapters.count_marks(path, shutil.which("ffprobe")) == 3
+    assert list(work.iterdir()) == []

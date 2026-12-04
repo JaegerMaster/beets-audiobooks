@@ -91,6 +91,10 @@ audible:
   # touched. With this off, multi-file books stay as they are and get no chapter marks.
   merge_files: true
 
+  # A single-file book that already has chapter marks keeps them and is not rewritten.
+  # Turn this on to replace them with the catalogue's whenever the lengths agree.
+  replace_chapter_marks: false
+
   # The ffmpeg to use: a name found on your PATH, or a full path such as
   # /opt/ffmpeg-fdk/bin/ffmpeg. Needed for joining files and for M4B/M4A chapter marks.
   ffmpeg: ffmpeg

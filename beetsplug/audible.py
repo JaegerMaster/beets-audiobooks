@@ -94,6 +94,7 @@ class Audible(MetadataSourcePlugin):
                 "ai_model": DEFAULT_MODEL,
                 "chapter_marks": True,
                 "merge_files": True,
+                "replace_chapter_marks": False,
                 "ffmpeg": "ffmpeg",
             }
         )
@@ -861,14 +862,49 @@ class Audible(MetadataSourcePlugin):
             )
             return
 
+        ffmpeg = chapter_marks.find_tool(self.config["ffmpeg"].as_str())
+        if len(items) == 1 and not self.config["replace_chapter_marks"]:
+            existing = chapter_marks.count_marks(
+                os.fsdecode(items[0].path), chapter_marks.find_tool(ffmpeg or "", "ffprobe")
+            )
+            if existing and existing > 1:
+                self._log.info(f"'{album.album}' already has {existing} chapter marks, which were kept")
+                return
+
         book = self.chapters_for(album, items[0])
         lengths_ms = [round((i.length or 0) * 1000) for i in items]
         titles = [i.title or pathlib.Path(os.fsdecode(i.path)).stem for i in items]
         marks, how = chapter_marks.choose_marks(
             book.chapters if book else [], lengths_ms, titles, book.runtime_length_ms if book else 0
         )
-        ffmpeg = chapter_marks.find_tool(self.config["ffmpeg"].as_str())
+        workdir = self.work_directory(lib)
+        try:
+            self.write_chapter_marks(lib, album, items, marks, how, sum(lengths_ms), ffmpeg, workdir)
+        finally:
+            if workdir:
+                with suppress(OSError):
+                    os.rmdir(workdir)
 
+    def work_directory(self, lib) -> str | None:
+        """
+        A folder beside the library for files that are still being written, or None if there cannot be one.
+
+        Half-written files are kept out of the library folder because a program watching that
+        folder may move them away before they are finished.
+        """
+        library_dir = os.path.abspath(os.fsdecode(lib.directory))
+        workdir = os.path.join(os.path.dirname(library_dir), ".beets-audiobooks-work")
+        try:
+            os.makedirs(workdir, exist_ok=True)
+            # A finished file is renamed into the library, which only works within one filesystem
+            if os.stat(workdir).st_dev != os.stat(library_dir).st_dev or not os.access(workdir, os.W_OK):
+                os.rmdir(workdir)
+                return None
+        except OSError:
+            return None
+        return workdir
+
+    def write_chapter_marks(self, lib, album, items, marks, how, total_ms, ffmpeg, workdir) -> None:
         if len(items) > 1:
             if not self.config["merge_files"]:
                 return
@@ -880,16 +916,16 @@ class Audible(MetadataSourcePlugin):
                 self._log.warning(f"ffmpeg was not found, so the files of '{album.album}' were not joined into one")
                 return
             # The marks go into the joined file before it takes its place in the library
-            self.merge_book(album, items, sum(lengths_ms), ffmpeg, marks)
+            self.merge_book(album, items, total_ms, ffmpeg, marks, workdir)
         elif marks:
-            self.mark_file(items[0], marks, ffmpeg)
+            self.mark_file(items[0], marks, ffmpeg, workdir)
 
         if marks:
             self._log.info(f"Wrote {len(marks)} chapter marks into '{album.album}' ({how})")
         else:
             self._log.info(f"No chapter marks written for '{album.album}': {how}")
 
-    def mark_file(self, item, marks, ffmpeg) -> None:
+    def mark_file(self, item, marks, ffmpeg, workdir=None) -> None:
         """Writes chapter marks into the file of `item`."""
         path = os.fsdecode(item.path)
         images = None
@@ -907,7 +943,9 @@ class Audible(MetadataSourcePlugin):
                     copy.images = images
                     copy.save()
 
-        chapter_marks.write_marks(path, marks, round((item.length or 0) * 1000), ffmpeg, before_replace=finish)
+        chapter_marks.write_marks(
+            path, marks, round((item.length or 0) * 1000), ffmpeg, before_replace=finish, workdir=workdir
+        )
         with suppress(OSError):
             item.mtime = item.current_mtime()
         item.store()
@@ -937,12 +975,12 @@ class Audible(MetadataSourcePlugin):
             self._log.debug(f"Could not fetch chapters for {asin}", exc_info=True)
             return None
 
-    def merge_book(self, album, items, total_ms: int, ffmpeg: str, marks=()):
+    def merge_book(self, album, items, total_ms: int, ffmpeg: str, marks=(), workdir=None):
         """Joins a book's files in the library into one, which replaces them, and returns its item."""
         first = items[0]
         first_path = os.fsdecode(first.path)
         merged = os.path.join(
-            os.path.dirname(first_path), f".merged-{os.getpid()}{chapter_marks.extension(first_path)}"
+            workdir or os.path.dirname(first_path), f".merged-{os.getpid()}{chapter_marks.extension(first_path)}"
         )
         try:
             chapter_marks.merge_files(ffmpeg, [os.fsdecode(i.path) for i in items], merged)
@@ -973,7 +1011,7 @@ class Audible(MetadataSourcePlugin):
             for field in ("length", "bitrate", "samplerate", "bitdepth", "channels", "format"):
                 first[field] = getattr(merged_file, field, None) or first.get(field)
             if marks:
-                self.mark_file(first, list(marks), ffmpeg)
+                self.mark_file(first, list(marks), ffmpeg, workdir)
             first.mtime = first.current_mtime()
             first.store()
         except Exception:

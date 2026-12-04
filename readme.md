@@ -33,7 +33,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.2/beets_audiobooks-2.0.2-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.0.3/beets_audiobooks-2.0.3-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -120,6 +120,7 @@ Running Beets in Docker makes it easy to keep an installation dedicated to audio
 | `ai_api_key` | none | Anthropic API key. The `ANTHROPIC_API_KEY` environment variable works too |
 | `chapter_marks` | `true` | Write chapter marks into every imported book |
 | `merge_files` | `true` | Join a book that came as several files into one file |
+| `replace_chapter_marks` | `false` | Replace the chapter marks a single-file book already has with the catalogue's |
 | `ffmpeg` | `ffmpeg` | The ffmpeg to use, as a name on your PATH or a full path |
 | `match_chapters` | `true` | When a book has as many files as chapters, title each file after its chapter |
 | `fetch_art` | `true` | Download the cover |
@@ -212,12 +213,12 @@ Every book imported through this plugin ends up as one file with its chapter mar
   - otherwise, when the audio is the length Audible gives for the book: Audible's chapter positions and titles;
   - otherwise, for a book that came as several files (a Storytel book, a podcast, a different edition): one chapter where each file began, named after the file;
   - a single file with no chapter data, or of a different length from Audible's edition, is left as it is and the import log says so. Marks at the wrong positions are worse than none.
-- **Marks already in a file are replaced** when new ones are written, and kept otherwise.
+- **A single file that already has chapter marks keeps them** and is not rewritten. Set `replace_chapter_marks: true` to have them replaced with the catalogue's whenever the lengths agree. Files that are joined always get new marks, because their own do not survive the join.
 - MP3, Opus and M4B/M4A are supported. `ffmpeg` is needed for joining files and for M4B/M4A; MP3 and Opus marks are written straight into the tags.
 
 Books imported in place (with neither `copy` nor `move`) are not joined, since their files are yours rather than the library's. Set `chapter_marks: false` to turn all of this off.
 
-If another program watches your library folder and moves books on from it, give it a delay of a minute or more before it acts on a file, or point Beets' `directory` at the final destination instead. The plugin works on a book for a few seconds after Beets has put it in the library, longer for a large M4B or a book in many files. It keeps the files' modification times fresh while it does, which is enough for watchers that wait for files to settle, but a watcher that acts the moment a file appears will take the book before its chapter marks are written. The import log then says the file was moved away; re-import the book from where it went.
+If another program watches your library folder and moves books on from it, give it a delay of a minute or more before it acts on a file, or point Beets' `directory` at the final destination instead. The plugin works on a book for a few seconds after Beets has put it in the library, longer for a large M4B or a book in many files. Files that are still being written (the joined file, and the marked copy of an M4B) are kept in a `.beets-audiobooks-work` folder beside the library folder, which is removed afterwards, and the plugin keeps the modification times of the files it is reading fresh, which is enough for watchers that wait for files to settle, but a watcher that acts the moment a file appears will take the book before its chapter marks are written. The import log then says the file was moved away; re-import the book from where it went.
 
 If you use the `scrub` plugin, note that `beet scrub` run by hand removes the chapter marks of MP3 and Opus files along with every other tag. Scrubbing during import is fine: the marks are written after it.
 

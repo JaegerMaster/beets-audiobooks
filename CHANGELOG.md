@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.3 (2026-12-04)
+
+### Feat
+
+- A single-file book that already has chapter marks now keeps them and is not rewritten. The new `replace_chapter_marks` option brings back the old behaviour of replacing them with the catalogue's.
+
+### Fix
+
+- Files that are still being written are kept in a `.beets-audiobooks-work` folder beside the library instead of inside it, so a program watching the library folder cannot move a half-written file away. This is what made ffmpeg fail with "Unable to re-open ... output file for shifting data".
+
 ## v2.0.2 (2026-12-04)
 
 ### Fix

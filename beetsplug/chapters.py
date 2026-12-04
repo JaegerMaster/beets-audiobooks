@@ -178,11 +178,19 @@ def merge_files(ffmpeg: str, paths: list[str], destination: str) -> None:
 # ------------------------------ writing marks ------------------------------ #
 
 
-def write_marks(path: str, marks: list[Mark], total_ms: int, ffmpeg: str | None = None, before_replace=None) -> None:
+def write_marks(
+    path: str,
+    marks: list[Mark],
+    total_ms: int,
+    ffmpeg: str | None = None,
+    before_replace=None,
+    workdir: str | None = None,
+) -> None:
     """
     Replaces whatever chapter marks `path` has with `marks`.
 
-    An MP4 cannot be marked in place: a marked copy is written beside it and takes its place.
+    An MP4 cannot be marked in place: a marked copy is written in `workdir`, or beside the file
+    if none is given, and takes its place. `workdir` has to be on the same filesystem as the file.
     `before_replace`, if given, is called with that copy's path first, so that everything else
     the file needs can be done to the copy. The file at `path` then changes once, and is
     complete when it does, which matters when something else is watching the folder.
@@ -198,7 +206,7 @@ def write_marks(path: str, marks: list[Mark], total_ms: int, ffmpeg: str | None 
     elif ext in MP4_EXTENSIONS:
         if not ffmpeg:
             raise ChapterError("ffmpeg is needed to write chapter marks into this format")
-        _write_mp4(path, marks, total_ms, ffmpeg, ffprobe, before_replace)
+        _write_mp4(path, marks, total_ms, ffmpeg, ffprobe, before_replace, workdir)
     else:
         raise ChapterError(f"chapter marks are not supported for {ext or 'this'} files")
 
@@ -273,14 +281,18 @@ def _escape_ffmetadata(value: str) -> str:
     return re.sub(r"([=;#\\\n])", r"\\\1", value)
 
 
-def _write_mp4(path: str, marks: list[Mark], total_ms: int, ffmpeg: str, ffprobe: str | None, before_replace) -> None:
+def _write_mp4(
+    path: str, marks: list[Mark], total_ms: int, ffmpeg: str, ffprobe: str | None, before_replace, workdir=None
+) -> None:
     lines = [";FFMETADATA1"]
     for mark, end in zip(marks, _ends(marks, total_ms), strict=True):
         lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={mark.start_ms}", f"END={end}"]
         lines.append(f"title={_escape_ffmetadata(mark.title)}")
 
     directory, name = os.path.split(os.path.abspath(path))
-    rewritten = os.path.join(directory, f".chapters-{name}")
+    if workdir and os.stat(workdir).st_dev != os.stat(directory).st_dev:
+        workdir = None  # the marked copy is renamed over the original, which needs one filesystem
+    rewritten = os.path.join(workdir or directory, f".chapters-{os.getpid()}-{name}")
     with tempfile.NamedTemporaryFile("w", suffix=".ffmeta", delete=False, encoding="utf-8") as metadata:
         metadata.write("\n".join(lines) + "\n")
     try:
