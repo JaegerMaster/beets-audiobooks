@@ -1,85 +1,52 @@
 # Beets-audible: Organize Your Audiobook Collection With Beets
 
-This is a plugin that allows Beets to manage audiobook collections.
+This is a plugin that lets [Beets](https://beets.io) manage an audiobook collection. Point it at a folder of audiobooks and it will:
 
-It fetches audiobook metadata directly from Audible's API. The [Audnex API](https://github.com/laxamentumtech/audnexus), which earlier versions depended on, remains available as an alternative source. With this data, it ensures books have the correct tags and makes the collection ready to be served by Plex, Audiobookshelf or Booksonic.
+- **work out which book each folder is**, even when the files are untagged or badly named, from their names, tags and total length;
+- **fetch the book's details** directly from Audible, looking in other Audible regions and then on Storytel when a book is missing;
+- **write the tags** players expect (author, narrator, series, description, cover and more);
+- **leave each book as one file with chapter marks in it**, joining multi-file books without re-encoding;
+- **file it** in a folder layout that Plex, Audiobookshelf and Booksonic understand.
 
-## Motivation
+This repository is a fork of [Neurrone/beets-audible](https://github.com/Neurrone/beets-audible). It differs from the original in four ways: book details come from Audible's own API instead of the [Audnex API](https://github.com/laxamentumtech/audnexus) (still available with `source: audnex`), books are identified automatically, other Audible regions and Storytel are searched as fallbacks, and chapter marks are written into the files. `pip install beets-audible` installs the original, not this fork.
 
-[seanap's audiobook organization guide](https://github.com/seanap/Plex-Audiobook-Guide) describes a workflow for adding tags to audiobooks and moving the files to the right folders.
+## Contents
 
-However, it relies on using Mp3tag, a gui tool which does not lend itself to automation. Mp3tag works only on Windows.
-
-This Beets plugin solves both problems.
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [Automatic matching](#automatic-matching)
+- [Chapter marks](#chapter-marks)
+- [Importing non-Audible content](#importing-non-audible-content)
+- [Goodreads for original work first published date](#goodreads-for-original-work-first-published-date)
+- [Folder structure](#folder-structure)
+- [Tags written](#tags-written)
+- [Known limitations](#known-limitations)
+- [Plex integration](#plex-integration)
 
 ## Installation
 
-To run from source, see [development setup](development.md)
+You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to join multi-file books and to write chapter marks into M4B/M4A files). To run from source instead, see [development setup](development.md).
 
-1. Install via pip: `pip install beets-audible`. See the next section instead if you're running Beets in Docker (highly recommended as it makes it easier to maintain a separate Beets installation dedicated to audiobooks).
-2. Use a separate beets config and database for managing audiobooks. This is the recommended Beets config for this plugin:
+1. Install the plugin from this repository:
 
-   ```yaml
-   # add audible to the list of plugins
-   # also add the "web" plugin if using the docker image
-   plugins: audible edit fromfilename scrub
-
-   directory: /audiobooks
-
-   # Place books in their own folders to be compatible with Booksonic and Audiobookshelf servers
-   paths:
-     # For books that belong to a series
-     "albumtype:audiobook series_name::.+ series_position::.+": $albumartist/%ifdef{series_name}/%ifdef{series_position} - $album%aunique{}/$track - $title
-     "albumtype:audiobook series_name::.+": $albumartist/%ifdef{series_name}/$album%aunique{}/$track - $title
-     # Stand-alone books
-     "albumtype:audiobook": $albumartist/$album%aunique{}/$track - $title
-     default: $albumartist/$album%aunique{}/$track - $title
-     singleton: Non-Album/$artist - $title
-     comp: Compilations/$album%aunique{}/$track - $title
-     albumtype_soundtrack: Soundtracks/$album/$track $title
-
-   # disables musicbrainz lookup, as it doesn't help for audiobooks
-   musicbrainz:
-     enabled: no
-
-   audible:
-     # if the number of files in the book is the same as the number of chapters from Audible,
-     # attempt to match each file to an audible chapter
-     match_chapters: true
-     data_source_mismatch_penalty: 0.0 # disable the data_source_mismatch penalty
-     fetch_art: true # whether to retrieve cover art
-     include_narrator_in_artists: true # include author and narrator in artist tag. Or just author
-     keep_series_reference_in_title: true # set to false to remove ", Book X" from end of titles
-     keep_series_reference_in_subtitle: true # set to false to remove subtitle if it contains the series name and the word book ex. "Book 1 in Great Series", "Great Series, Book 1"
-     write_description_file: true # output desc.txt
-     write_reader_file: true # output reader.txt
-     region:
-       us # the region from which to obtain metadata can be omitted, by default it is "us"
-       # pick one of the available values: au, ca, de, es, fr, in, it, jp, us, uk
-       # the region value can be set for each book individually during import/re-import
-       # also it is automatically derived from 'WOAF' (WWWAUDIOFILE) tag
-       # which may contain a URL such as 'https://www.audible.com/pd/ASINSTRING' or 'audible.com'
-     source:
-       audible # where book details and chapters come from: "audible" (default) asks Audible directly,
-       # "audnex" goes through the Audnex API as versions up to 1.7.1 did
-     fallback_regions: [uk, ca, in, au] # other Audible regions to look in, in order, when `region` does not have the book
-     storytel: true # look on Storytel for books that no Audible region has
-     storytel_locale: en # which Storytel catalogue to search
-     auto_match: true # identify books from file and folder names and total length before matching, see "Automatic matching"
-     ai_match: true # let an AI model decipher the names plain matching cannot. Only active once an API key is set
-     ai_api_key: sk-ant-... # optional, the ANTHROPIC_API_KEY environment variable works too
-     ai_model: claude-haiku-5-5 # the model asked
-     chapter_marks: true # write chapter marks into every imported book
-     merge_files: true # join a book that came as several files into one file
-     ffmpeg: ffmpeg # the ffmpeg to use, if it is not on your PATH
-
-   scrub:
-     auto: yes # optional, enabling this is personal preference
+   ```sh
+   pip install "git+https://github.com/JaegerMaster/beets-audible.git"
    ```
 
-3. Run the `beet --version` command and verify that the audible plugin appears in the list of plugins.
+   To also use the optional AI step of automatic matching, install it with the `ai` extra:
+
+   ```sh
+   pip install "beets-audible[ai] @ git+https://github.com/JaegerMaster/beets-audible.git"
+   ```
+
+2. Set up a Beets config for audiobooks, separate from any music library. Copy [`config.yaml.example`](config.yaml.example) to your Beets config location (`beet config -p` prints it) and change the paths. See [Configuration](#configuration).
+
+3. Run `beet version` and check that `audible` appears in the list of plugins.
 
 ### With Docker
+
+Running Beets in Docker makes it easy to keep an installation dedicated to audiobooks.
 
 1. Create the following folder structure:
 
@@ -95,7 +62,6 @@ To run from source, see [development setup](development.md)
 
    ```yaml
    ---
-   version: "3"
    services:
      beets:
        # pinning because of breaking changes in the lscr.io images even on the same minor version
@@ -106,6 +72,7 @@ To run from source, see [development setup](development.md)
          - PUID=1000
          - PGID=1000
          - TZ=Asia/Singapore
+         # - ANTHROPIC_API_KEY=sk-ant-... # only for the optional AI step
        volumes:
          - ./config:/config
          - ./scripts:/custom-cont-init.d
@@ -119,12 +86,80 @@ To run from source, see [development setup](development.md)
    ```sh
    #!/bin/bash
    echo "Installing dependencies..."
-   pip install --no-cache-dir beets-audible
+   pip install --no-cache-dir "git+https://github.com/JaegerMaster/beets-audible.git"
    ```
 
-4. Spin up the container: `docker-compose up -d`
-5. Update the config in `config/config.yaml` as described above.
-6. In the docker container, run the `beet --version` command and verify that the audible plugin appears in the list of plugins.
+   If `pip` reports that `git` is missing, install from the archive instead: `pip install --no-cache-dir "https://github.com/JaegerMaster/beets-audible/archive/refs/heads/main.zip"`.
+
+4. Spin up the container: `docker compose up -d`
+5. Copy [`config.yaml.example`](config.yaml.example) to `config/config.yaml`, add `web` to its `plugins` line, and adjust it.
+6. In the container, run `beet version` and check that `audible` appears in the list of plugins, and `ffmpeg -version` to check that ffmpeg is present.
+
+## Configuration
+
+[`config.yaml.example`](config.yaml.example) is a complete, commented Beets config with every option of this plugin at its default value. The options most worth knowing:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `region` | `us` | The Audible region searched first. One of `au`, `ca`, `de`, `es`, `fr`, `in`, `it`, `jp`, `us`, `uk` |
+| `fallback_regions` | `[uk, ca, in, au]` | Other Audible regions to try, in order, when `region` does not have the book |
+| `storytel` | `true` | Look on Storytel for a book no Audible region has |
+| `source` | `audible` | `audible` asks Audible directly; `audnex` uses the Audnex API |
+| `auto_match` | `true` | Identify books before Beets compares anything, so they are tagged without a prompt |
+| `ai_match` | `true` | Let an AI model read names plain matching cannot. Inactive until an API key is set |
+| `ai_api_key` | none | Anthropic API key. The `ANTHROPIC_API_KEY` environment variable works too |
+| `chapter_marks` | `true` | Write chapter marks into every imported book |
+| `merge_files` | `true` | Join a book that came as several files into one file |
+| `ffmpeg` | `ffmpeg` | The ffmpeg to use, as a name on your PATH or a full path |
+| `match_chapters` | `true` | When a book has as many files as chapters, title each file after its chapter |
+| `fetch_art` | `true` | Download the cover |
+| `data_source_mismatch_penalty` | set it to `0.0` | Keeps a re-import from being penalised when a book's source changed |
+
+Three settings outside the plugin's own section matter as well:
+
+- `import: write: yes` must be on. Tags and chapter marks are only written when it is.
+- `import: copy: yes` (or `move: yes`) puts books into your library. Multi-file books are only joined there, never in the folder you import from.
+- `musicbrainz: enabled: no` stops Beets looking audiobooks up as music.
+
+## Usage
+
+Put each book in its own folder, even if it is a single file, and do not mix files from several books in one folder. Beets treats a folder as one album, and the plugin treats an album as one book.
+
+```sh
+beet import /path/to/audiobooks
+```
+
+For each folder, the plugin identifies the book ([Automatic matching](#automatic-matching)), Beets applies the tags and files it, and the plugin then joins the files and writes the chapter marks ([Chapter marks](#chapter-marks)). A book that was identified with confidence is applied without asking; for anything else Beets shows its usual prompt.
+
+Useful variations:
+
+```sh
+beet import -q /path/to/audiobooks
+```
+
+Quiet mode: tag everything that is certain and skip the rest, without prompting. Set `import: log:` in the config to get a list of what was skipped.
+
+```sh
+beet -v import /path/to/audiobooks
+```
+
+Verbose mode: shows why each folder was or was not identified, and what was done about its chapter marks. Note that `-v` goes before `import`.
+
+The book's details are looked for in this order:
+
+1. A `metadata.yml` file in the folder (see [Importing non-Audible content](#importing-non-audible-content)). When present, nothing is looked up online.
+2. Automatic matching, from the names, tags and length of the files.
+3. A search on the album and artist tags. With the `fromfilename` plugin, missing tags are guessed from file names first.
+4. A search on the folder name.
+
+If a book is not matched, or is matched to the wrong one:
+
+1. Put the book's ASIN in the folder name, for example `The Noise of War [B07X1MD5ZG]`. It is then looked up directly. The ASIN is the ten-character code in the book's Audible address.
+2. Press `E` at the prompt to type the author and title yourself. To pick one of several similar books, give the ASIN as the artist and the title as the album.
+3. Press `N` at the prompt to search a different Audible region for this book, or change `region` in the config.
+4. If the book is on neither Audible nor Storytel, describe it in a `metadata.yml`.
+
+When a book has exactly as many files as Audible has chapters, each file is given its chapter's title. If the files do not actually follow the chapters, set `match_chapters: false` for that import.
 
 ## Automatic matching
 
@@ -150,7 +185,7 @@ One part of a book split across several folders is never matched automatically.
 ### Setting up the AI step
 
 ```sh
-pip install "beets-audible[ai]"
+pip install "beets-audible[ai] @ git+https://github.com/JaegerMaster/beets-audible.git"
 ```
 
 Then set `ai_api_key` in the plugin's config or export `ANTHROPIC_API_KEY`. Without a key, or with `ai_match: false`, steps 1 to 3 still run.
@@ -174,50 +209,11 @@ Books imported in place (with neither `copy` nor `move`) are not joined, since t
 
 If you use the `scrub` plugin, note that `beet scrub` run by hand removes the chapter marks of MP3 and Opus files along with every other tag. Scrubbing during import is fine: the marks are written after it.
 
-## Usage
-
-When importing audiobooks into Beets, ensure that the files for each book are in its own folder, even if the audiobook only consists of a single file. This is so that the files for a book are treated as an album by Beets. Avoid putting files from multiple books in the same folder.
-
-When ready, start the import by executing the following command in the container:
-
-```sh
-beet import /path/to/audiobooks
-```
-
-The following sources of information are used to search for book matches in order of preference:
-
-1. A file containing book info named `metadata.yml` (see below)
-2. Album and artist tags
-3. If tags are missing from the file, enabling the fromfilename plugin will attempt to deduce album and artist from file names
-4. If all else fails, use the folder name as the query string
-
-If you're not getting a match for a book, try the following:
-
-1. Check the tags on the files being imported. The album and artist tags should be set to the book title and author respectively.
-2. Press `E` when Beets prompts you about not being able to find a match. This prompts for the artist and album name. If the wrong book is being matched because there are other books with similar names on Audible, try using the audiobook's asin as the artist and title as the album.
-3. Switch Audible service region to obtain metadata from:
-   - Set `region` in the beets config.
-   - Press `N` to set region for a book when Beets prompts you about not being able to find a match or if it is incorrect.
-4. Specify the book's data by using `metadata.yml` if it isn't on Audible (see the next section).
-
-The plugin gets chapter data of each book and tries to match them to the imported files if and only if the number of imported files is the same as the number of chapters from Audible. This can fail and cause inaccurate track assignments if the lengths of the files don't match Audible's chapter data. If this happens, set the config option `match_chapters` to `false` temporarily and try again, and remember to uncomment that line once done.
-
-### Goodreads for original work first published date
-
-The plugin can search Goodreads to find the original publication date of the work the audiobook is based on by searching on the ASIN. To enable this option you need a Goodreads API key and you must set that key in the audible plugin config
-
-```
-   audible:
-     goodreads_apikey: [APIKEYHERE] #optional
-```
-
-If you want this date used as the release date for the audiobook, you must set [original_date](https://beets.readthedocs.io/en/stable/reference/config.html#original-date) to yes in your beets config
-
-### Importing Non-Audible Content
+## Importing non-Audible content
 
 The plugin looks for a file called `metadata.yml` in each book's folder during import. If this file is present, it exclusively uses the info in it for tagging and skips the Audible lookup.
 
-This is meant for importing audio content that isn't on Audible.
+This is meant for audio that is on neither Audible nor Storytel. A book tagged this way gets chapter marks too: one per file when it came as several files.
 
 Here's an example of what `metadata.yml` should look like:
 
@@ -246,29 +242,40 @@ series: The Lord Of The Rings
 seriesPosition: "1-3"
 ```
 
-## Folder Structure
+## Goodreads for original work first published date
 
-The config above places books according to this folder structure, which can be changed by editing the path config.
+The plugin can search Goodreads to find the original publication date of the work the audiobook is based on by searching on the ASIN. To enable this option you need a Goodreads API key and you must set that key in the audible plugin config
+
+```
+   audible:
+     goodreads_apikey: [APIKEYHERE] #optional
+```
+
+If you want this date used as the release date for the audiobook, you must set [original_date](https://beets.readthedocs.io/en/stable/reference/config.html#original-date) to yes in your beets config
+
+## Folder structure
+
+The example config places books like this, which can be changed by editing its `paths` section. Each book is a single file with its chapters marked inside it.
 
 ```
 Terry Goodkind/
   Sword of Truth/
     1 - Wizards First Rule/
-      cover.png
+      01 - Wizards First Rule.m4b
+      cover.jpg
       desc.txt
       reader.txt
-      wizards first rule.m4b
 George Orwell/
   Animal Farm/
-    Animal Farm.m4b
-    cover.png
+    01 - Animal Farm.mp3
+    cover.jpg
     desc.txt
     reader.txt
 ```
 
-Desc.txt and reader.txt contain the book description and narrator populated from Audible.
+`desc.txt` and `reader.txt` hold the book's description and narrator.
 
-## Tags Written
+## Tags written
 
 The plugin writes the following tags:
 
@@ -294,10 +301,19 @@ The plugin writes the following tags:
 | `TXXX_SERIES` (SERIES)                   | Series                                                                                                                              |
 | `TXXX_SERIES-PART`                       | Series position                                                                                                                     |
 
-## Known Limitations
+Chapter marks are stored as `CHAP` and `CTOC` frames in MP3 files, as `CHAPTERnnn` and `CHAPTERnnnNAME` comments in Opus files, and as a chapter list in M4B/M4A files.
 
-1. Anything that would cause Beets to move data (e.g, if performing an update after changing the path format) only moves the audio files and cover, leaving desc.txt and reader.txt behind. They need to be moved manually. This is because Beets doesn't associate these files with the album in its database.
+A book tagged from Storytel gets the same tags with two differences: the `ASIN` tag is left empty, since it is not an Audible book, and `WOAF` holds its Storytel address. Beets records `Storytel` rather than `Audible` as its `data_source`.
 
-## Plex Integration
+## Known limitations
+
+1. A book that is a single file gets no chapter marks when there is no chapter data for it (a Storytel book, a podcast) or when its length differs from Audible's edition. See [Chapter marks](#chapter-marks).
+2. `beet scrub` run by hand removes the chapter marks of MP3 and Opus files. Scrubbing during import does not.
+3. The files of a multi-file book are replaced in the library by the joined file. Keep `import: copy: yes` if you want the originals to stay where you imported them from.
+4. Storytel's search is not a documented API and may stop working without notice. Storytel books also carry less detail than Audible ones (no chapter list).
+5. Anything that makes Beets move data (changing the path format and running an update, for example) moves the audio and the cover but leaves `desc.txt` and `reader.txt` behind, because Beets does not associate them with the album. Move them by hand.
+6. One part of a book that is split across several folders is never matched automatically.
+
+## Plex integration
 
 If the directory where Beets imports audiobooks to is also where you've set Plex to serve content from, you can enable the [plexupdate plugin](https://beets.readthedocs.io/en/stable/plugins/plexupdate.html) to notify Plex when new books are imported.

@@ -1,0 +1,116 @@
+# Example Beets configuration for an audiobook library managed with beets-audible.
+#
+# Copy this to your Beets config location (run `beet config -p` to see where that is) and
+# change the paths. Keep this library separate from a music library: use its own config
+# and its own database.
+#
+# Every option under `audible:` is shown with its default value, so anything you do not
+# want to change can be deleted.
+
+# Where the organised books go, and where Beets keeps its database
+directory: /audiobooks
+library: /config/audiobooks.db
+
+# "audible" is this plugin. The others are optional:
+#   edit          fix a book's details by hand from the import prompt
+#   fromfilename  guess tags from file names when the files have none
+#   scrub         clear out junk tags before the new ones are written
+# Add "web" as well if you use the linuxserver Docker image.
+plugins: audible edit fromfilename scrub
+
+import:
+  copy: yes # copy books into `directory`, leaving the folder you import from as it is
+  move: no # or set this to yes (and copy to no) to move them instead
+  write: yes # needed: tags and chapter marks are only written when this is on
+  # log: /config/import.log # a record of what was skipped, useful with `beet import -q`
+
+# Each book gets its own folder, which Audiobookshelf and Booksonic expect.
+# A book normally ends up as a single file named after the book (see `merge_files` below).
+paths:
+  # Books that belong to a series
+  "albumtype:audiobook series_name::.+ series_position::.+": $albumartist/%ifdef{series_name}/%ifdef{series_position} - $album%aunique{}/$track - $title
+  "albumtype:audiobook series_name::.+": $albumartist/%ifdef{series_name}/$album%aunique{}/$track - $title
+  # Stand-alone books
+  "albumtype:audiobook": $albumartist/$album%aunique{}/$track - $title
+  default: $albumartist/$album%aunique{}/$track - $title
+  singleton: Non-Album/$artist - $title
+  comp: Compilations/$album%aunique{}/$track - $title
+  albumtype_soundtrack: Soundtracks/$album/$track $title
+
+# MusicBrainz knows nothing useful about audiobooks
+musicbrainz:
+  enabled: no
+
+audible:
+  # ---------------- where book details come from ----------------
+
+  # The Audible region searched first.
+  # One of: au, ca, de, es, fr, in, it, jp, us, uk
+  # It can also be set per book during import (press N at the prompt), and is taken from a
+  # file's WOAF (WWWAUDIOFILE) tag when that holds an Audible address.
+  region: us
+
+  # Other Audible regions to look in, in this order, when `region` does not have the book.
+  # Use [] to look in `region` only.
+  fallback_regions: [uk, ca, in, au]
+
+  # Look on Storytel for a book that no Audible region has. This uses the search behind
+  # Storytel's website, which is not a documented API and may stop working without notice.
+  storytel: true
+  storytel_locale: en # which Storytel catalogue to search
+
+  # "audible" asks Audible directly. "audnex" goes through the Audnex API, as versions up
+  # to 1.7.1 did; it fails for a noticeable share of books.
+  source: audible
+
+  # Leave at 0.0. With any other value, re-importing a book whose source has changed
+  # (Audible to Storytel, for example) is penalised and stops being applied by itself.
+  # Set it here explicitly: the plugin's built-in default does not take effect.
+  data_source_mismatch_penalty: 0.0
+
+  # ---------------- automatic matching ----------------
+
+  # Work out which book a folder is from its file and folder names, its tags and the total
+  # length of its audio, before Beets compares anything. Books identified this way are
+  # tagged without a prompt. See "Automatic matching" in the readme.
+  auto_match: true
+
+  # Let an AI model read the names that plain matching cannot. Only active once a key is set
+  # and the extra is installed: pip install "beets-audible[ai] @ git+https://github.com/JaegerMaster/beets-audible.git"
+  ai_match: true
+  # ai_api_key: sk-ant-... # or export ANTHROPIC_API_KEY instead and leave this out
+  ai_model: claude-haiku-5-5
+
+  # ---------------- chapter marks ----------------
+
+  # Write chapter marks into every imported book (MP3, Opus, M4B/M4A).
+  chapter_marks: true
+
+  # Join a book that came as several files into one file, without re-encoding. The joined
+  # file replaces the separate ones in the library; the folder you imported from is not
+  # touched. With this off, multi-file books stay as they are and get no chapter marks.
+  merge_files: true
+
+  # The ffmpeg to use: a name found on your PATH, or a full path such as
+  # /opt/ffmpeg-fdk/bin/ffmpeg. Needed for joining files and for M4B/M4A chapter marks.
+  ffmpeg: ffmpeg
+
+  # ---------------- tags and files ----------------
+
+  # When a book has as many files as Audible has chapters, give each file its chapter's title.
+  match_chapters: true
+
+  fetch_art: true # download the cover as cover.jpg and embed it in a joined file
+  write_description_file: true # write the publisher's summary to desc.txt
+  write_reader_file: true # write the narrator to reader.txt
+
+  include_narrator_in_artists: true # artist tag is "Author, Narrator"; false for the author only
+  keep_series_reference_in_title: true # false removes ", Book X" from the end of titles
+  keep_series_reference_in_subtitle: true # false drops subtitles such as "Great Series, Book 1"
+
+  # Optional: look up when the work was first published. Also needs `original_date: yes`
+  # at the top level of this file to be used as the release date.
+  # goodreads_apikey: your-key-here
+
+scrub:
+  auto: yes # optional. Chapter marks are written after scrubbing, so they are not lost

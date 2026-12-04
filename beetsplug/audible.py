@@ -58,6 +58,8 @@ STORYTEL = ("storytel", "")
 # What Beets shows as the source of a book that did not come from Audible
 STORYTEL_DATA_SOURCE = "Storytel"
 OTHER_DATA_SOURCES = (STORYTEL_DATA_SOURCE,)
+# Books described by a metadata.yml in their folder
+YAML_DATA_SOURCE = "YAML"
 # How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
 CHAPTER_ALIGNMENT_GRACE_SEC = 5
 CHAPTER_ALIGNMENT_RATIO = 0.03
@@ -559,7 +561,7 @@ class Audible(MetadataSourcePlugin):
             "series_name": series_name,
             "series_position": series_position,
             "comments": description,
-            "data_source": "YAML",
+            "data_source": YAML_DATA_SOURCE,
             "subtitle": subtitle,
             "album_url": None,
             "region": None,
@@ -820,7 +822,7 @@ class Audible(MetadataSourcePlugin):
     def add_chapter_marks(self, lib, album) -> None:
         items = os_sorted(album.items(), key=lambda i: util.bytestring_path(i.path))
         items.sort(key=lambda i: (i.disc or 0, i.track or 0))
-        if not items or items[0].get("data_source") not in (self.data_source, *OTHER_DATA_SOURCES):
+        if not items or items[0].get("data_source") not in (self.data_source, *OTHER_DATA_SOURCES, YAML_DATA_SOURCE):
             return
 
         extensions = {chapter_marks.extension(i.path) for i in items}

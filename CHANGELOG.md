@@ -5,6 +5,8 @@
 ### Feat
 
 - Chapter marks: every imported book is left as one file with its chapters marked inside it (MP3, Opus, M4B/M4A). A book that came as several files is joined into one without re-encoding. See "Chapter marks" in the readme; turn it off with `chapter_marks: false`, or keep files apart with `merge_files: false`.
+- Books described by a `metadata.yml` get chapter marks too.
+- `config.yaml.example`: a complete, commented Beets config with every option at its default. The readme is reorganised around it and now gives the install command for this fork.
 - Automatic matching: books are identified from file and folder names, tags and the total length of the files before Beets compares anything, so untagged or badly tagged books can be applied without a prompt. See "Automatic matching" in the readme. Turn it off with `auto_match: false`.
 - Books missing from the configured Audible region are looked for in `fallback_regions` (default `uk`, `ca`, `in`, `au`), both by automatic matching and by the ordinary search.
 - Books on no Audible region are looked for on Storytel and tagged from it. Turn it off with `storytel: false`. Such a book is shown and stored with `Storytel` as its source rather than `Audible`.
