@@ -911,7 +911,11 @@ class Audible(MetadataSourcePlugin):
                     f"{total_ms / 60000:.1f} min, so they were left as they are"
                 )
             if marks:
-                chapter_marks.write_marks(merged, marks, merged_ms, ffmpeg)
+                try:
+                    chapter_marks.write_marks(merged, marks, merged_ms, ffmpeg)
+                except Exception:
+                    # The book is still joined; the marks are tried again, and reported on, once it is imported
+                    self._log.debug("Could not write chapter marks into the joined file yet", exc_info=True)
             self.write_tags(items[0], merged)
             images = mediafile.MediaFile(paths[0]).images
             if images:

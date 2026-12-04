@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.5 (2026-12-04)
+
+### Fix
+
+- An MP3 book with more than 255 chapters can now be marked. An ID3 table of contents holds 255 entries at most, which made writing the marks fail with `ValueError: bytes must be in range(0, 256)` and left the book unjoined. Such a book now gets one table per 255 chapters under a top-level one.
+- A book whose chapter marks cannot be written is still joined into one file before the import.
+
 ## v2.0.4 (2026-12-04)
 
 ### Fix

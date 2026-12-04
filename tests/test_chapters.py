@@ -286,3 +286,19 @@ def test_an_m4b_can_be_rewritten_outside_the_folder_it_lives_in(tmp_path):
     assert seen == {"copy_folder": str(work), "library": ["book.m4b"]}
     assert chapters.count_marks(path, shutil.which("ffprobe")) == 3
     assert list(work.iterdir()) == []
+
+
+@needs_ffmpeg
+def test_an_mp3_with_more_chapters_than_one_table_of_contents_holds_keeps_them_all(tmp_path):
+    # An ID3 table of contents lists 255 chapters at most, and some books have more
+    path = make_audio(tmp_path / "book.mp3", 30, ["-c:a", "libmp3lame", "-b:a", "32k"])
+    marks = [Mark(index * 100, f"Chapter {index + 1}") for index in range(271)]
+
+    chapters.write_marks(path, marks, 30000, FFMPEG)
+
+    written = read_chapters(path)
+    assert len(written) == 271
+    assert [title for _, title in written] == [mark.title for mark in marks]
+    tables = {frame.element_id: frame.child_element_ids for frame in ID3(path).getall("CTOC")}
+    assert tables["toc"] == ["toc1", "toc2"]
+    assert (len(tables["toc1"]), len(tables["toc2"])) == (255, 16)

@@ -222,6 +222,9 @@ def _ends(marks: list[Mark], total_ms: int) -> list[int]:
     return [*starts[1:], max(total_ms, starts[-1] + 1)] if starts else []
 
 
+_ID3_TOC_LIMIT = 255
+
+
 def _write_mp3(path: str, marks: list[Mark], total_ms: int) -> None:
     try:
         tags = ID3(path)
@@ -230,7 +233,15 @@ def _write_mp3(path: str, marks: list[Mark], total_ms: int) -> None:
     tags.delall("CHAP")
     tags.delall("CTOC")
     ids = _mp3_chapter_ids(marks)
-    if marks:
+    if len(ids) > _ID3_TOC_LIMIT:
+        # A table of contents holds 255 entries at most, so a longer book gets one per 255
+        # chapters and a top-level table that lists those
+        groups = [ids[i : i + _ID3_TOC_LIMIT] for i in range(0, len(ids), _ID3_TOC_LIMIT)]
+        names = [f"toc{number}" for number in range(1, len(groups) + 1)]
+        tags.add(CTOC(element_id="toc", flags=CTOCFlags.TOP_LEVEL | CTOCFlags.ORDERED, child_element_ids=names))
+        for name, group in zip(names, groups, strict=True):
+            tags.add(CTOC(element_id=name, flags=CTOCFlags.ORDERED, child_element_ids=group))
+    elif marks:
         tags.add(CTOC(element_id="toc", flags=CTOCFlags.TOP_LEVEL | CTOCFlags.ORDERED, child_element_ids=ids))
     for element_id, mark, end in zip(ids, marks, _ends(marks, total_ms), strict=True):
         tags.add(
