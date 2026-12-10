@@ -156,6 +156,33 @@ def clean_name(text: str) -> str:
     return text
 
 
+def read_names(evidence: Evidence) -> tuple[str, str] | None:
+    """
+    The title and author a folder's own names and tags give, or None if they do not give both.
+
+    Used for a book no catalogue has: nothing here is looked up, so nothing can be wrong that
+    the names themselves did not get wrong.
+
+    >>> read_names(
+    ...     Evidence(folder="Sara Sheffield - a soft place to heal", titles=["a soft place to heal by Sara Sheffield"])
+    ... )
+    ('a soft place to heal', 'Sara Sheffield')
+    """
+    if evidence.album and evidence.artist:
+        return clean_name(evidence.album), evidence.artist.strip()
+    folder = clean_name(evidence.folder)
+    for text in [evidence.album, *evidence.titles[:1]] if evidence.file_count <= 1 else [evidence.album]:
+        # "Title by Author", as a single file's title tag often reads
+        title, by, author = clean_name(text).rpartition(" by ")
+        # The author has to be a part of the folder's name too: plenty of titles have a "by" of their own
+        if by and title and author.casefold() in [part.strip().casefold() for part in folder.split(" - ")]:
+            return title, author
+    author, dash, title = folder.partition(" - ")
+    if dash and author and title and not re.search(r"\d", author):
+        return title, author
+    return None
+
+
 def _strip_noise(text: str) -> str:
     return _NOISE.sub(" ", _BITRATE.sub(" ", text))
 

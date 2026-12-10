@@ -74,6 +74,8 @@ audible:
   # length of its audio, before Beets compares anything. Books identified this way are
   # tagged without a prompt. See "Automatic matching" in the readme.
   auto_match: true
+  # When no catalogue has a book, offer a match made of the title and author its names give
+  tag_from_names: true
 
   # Let an AI model read the names that plain matching cannot. Only active once a key is set
   # and the extra is installed: pip install "beets-audiobooks[ai] @ git+https://github.com/JaegerMaster/beets-audiobooks.git"

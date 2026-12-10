@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.2.0 (2026-12-10)
+
+### Feat
+
+- A book that neither Audible nor Storytel has is no longer left with "No matching release found". The plugin offers one candidate made of the title and author it read from the file and folder names (or the AI step's reading of them, if that is set up), marked as coming from "File names". Nothing else is filled in and nothing is looked up, so the book is filed under its author and title and keeps the tags, cover and chapter marks it already has. Turn it off with `tag_from_names: false`.
+
+### Fix
+
+- Empty `desc.txt` and `reader.txt` files are no longer written for a book without a description or narrator.
+
 ## v2.1.0 (2026-12-04)
 
 A review of the code before wider use. No change in behaviour for a normal import.

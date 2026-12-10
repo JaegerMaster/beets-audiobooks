@@ -34,7 +34,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.1.0/beets_audiobooks-2.1.0-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.2.0/beets_audiobooks-2.2.0-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -117,6 +117,7 @@ Running Beets in Docker makes it easy to keep an installation dedicated to audio
 | `storytel` | `true` | Look on Storytel for a book no Audible region has |
 | `source` | `audible` | `audible` asks Audible directly; `audnex` uses the Audnex API |
 | `auto_match` | `true` | Identify books before Beets compares anything, so they are tagged without a prompt |
+| `tag_from_names` | `true` | When no catalogue has a book, offer its title and author as the file and folder names give them |
 | `ai_match` | `true` | Let an AI model read names plain matching cannot. Inactive until an API key is set |
 | `ai_api_key` | none | Anthropic API key. The `ANTHROPIC_API_KEY` environment variable works too |
 | `chapter_marks` | `true` | Write chapter marks into every imported book |
@@ -169,7 +170,7 @@ If a book is not matched, or is matched to the wrong one:
 1. Put the book's ASIN in the folder name, for example `The Noise of War [B07X1MD5ZG]`. It is then looked up directly. The ASIN is the ten-character code in the book's Audible address.
 2. Press `E` at the prompt to type the author and title yourself. To pick one of several similar books, give the ASIN as the artist and the title as the album.
 3. Press `N` at the prompt to search a different Audible region for this book, or change `region` in the config.
-4. If the book is on neither Audible nor Storytel, describe it in a `metadata.yml`.
+4. If the book is on neither Audible nor Storytel, the plugin offers one match made of the title and author it read from the file and folder names, shown as coming from "File names". Accept it to file the book under that author and title; its own tags, cover and chapter marks are kept, and nothing else is filled in. In quiet mode (`-q`) such a book follows your `quiet_fallback` setting instead. For full details (narrator, description, series), describe the book in a `metadata.yml`.
 
 When a book has exactly as many files as Audible has chapters, each file is given its chapter's title. If the files do not actually follow the chapters, set `match_chapters: false` for that import.
 

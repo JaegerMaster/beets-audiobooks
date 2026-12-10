@@ -11,6 +11,7 @@ from beetsplug.matching import (
     duration_fit,
     find_asin,
     judge,
+    read_names,
     title_similarity,
 )
 
@@ -177,3 +178,32 @@ def test_names_never_outweigh_a_length_that_disagrees():
     evidence = Evidence(folder="The Noise of War - Vincent Davis - read by Joshua Saxon", duration_sec=200 * 60)
 
     assert not judge([NOISE_OF_WAR], evidence).confident
+
+
+@pytest.mark.parametrize(
+    ("evidence", "names"),
+    [
+        # A single file whose only tag is "Title by Author", in an "Author - Title" folder
+        (
+            Evidence(folder="Sara Sheffield - a soft place to heal", titles=["a soft place to heal by Sara Sheffield"]),
+            ("a soft place to heal", "Sara Sheffield"),
+        ),
+        # The tag is believed over the folder's first dash, which would cut this title in two
+        (
+            Evidence(
+                folder="Hermon Tesfay - 50 Cent - 50 Laws of Petty",
+                titles=["50 Cent - 50 Laws of Petty by Hermon Tesfay"],
+            ),
+            ("50 Cent - 50 Laws of Petty", "Hermon Tesfay"),
+        ),
+        (Evidence(folder="anything", album="Wretch", artist="Jeremy Wagner"), ("Wretch", "Jeremy Wagner")),
+        (Evidence(folder="Jeremy_Wagner__-__Wretch_"), ("Wretch", "Jeremy Wagner")),
+        # A "by" inside a title is not an author unless the folder names that author too
+        (Evidence(folder="Stand by Me", titles=["Stand by Me"]), None),
+        (Evidence(folder="wavdJKNncLjoIX7_1796676298"), None),
+        # A leading track or series number is not an author
+        (Evidence(folder="04 - No Tomorrow"), None),
+    ],
+)
+def test_title_and_author_are_read_from_the_names_alone(evidence, names):
+    assert read_names(evidence) == names

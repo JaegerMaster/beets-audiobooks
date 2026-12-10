@@ -48,6 +48,7 @@ from .matching import (
     duration_fit,
     find_asin,
     judge,
+    read_names,
     storytel_id,
 )
 
@@ -63,6 +64,10 @@ STORYTEL_DATA_SOURCE = "Storytel"
 OTHER_DATA_SOURCES = (STORYTEL_DATA_SOURCE,)
 # Books described by a metadata.yml in their folder
 YAML_DATA_SOURCE = "YAML"
+# A book no catalogue has, tagged with the title and author its own names give
+NAMES_DATA_SOURCE = "File names"
+# Every source whose books are joined and given chapter marks
+BOOK_DATA_SOURCES = ("Audible", *OTHER_DATA_SOURCES, YAML_DATA_SOURCE, NAMES_DATA_SOURCE)
 WORK_DIRECTORY_NAME = ".beets-audiobooks-work"
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 # How far one file may be from the chapter it is taken for, in seconds or as a share of the chapter
@@ -94,6 +99,7 @@ class Audible(MetadataSourcePlugin):
                 "storytel": True,
                 "storytel_locale": "en",
                 "auto_match": True,
+                "tag_from_names": True,
                 "ai_match": True,
                 "ai_api_key": None,
                 "ai_model": DEFAULT_MODEL,
@@ -114,6 +120,8 @@ class Audible(MetadataSourcePlugin):
         self.cover_art = {}
         # The chapters each catalogue gave for the books looked at in this run, by book id
         self.book_chapters = {}
+        self.name_readings = {}  # title and author read from the names, by import task
+        self.last_answer = None  # what the model last made of a folder
         self.early_merges = {}  # by import task, until the book is in the library
         self.joined_albums = {}  # then by album id
         self.join_numbers = itertools.count(1)
@@ -249,6 +257,10 @@ class Audible(MetadataSourcePlugin):
                 albums = self.get_albums(query, other_region)
                 if albums:
                     break
+        reading = self.name_readings.get(_task_key(items))
+        if not albums and reading and self.config["tag_from_names"]:
+            self._log.info("No catalogue has this book. Offering '{}' by {}, as its names read", *reading)
+            return [self.album_from_names(*reading, items)]
         for a in albums:
             is_chapter_data_accurate = a.is_chapter_data_accurate
             punctuation = r"[^\w\s\d]"
@@ -357,6 +369,9 @@ class Audible(MetadataSourcePlugin):
             verdict = self.identify_book(evidence, self.regions_for(items[0]))
             if not verdict.confident:
                 self._log.info(f"Could not identify '{evidence.folder}' automatically: {verdict.reason}")
+                answer = self.last_answer
+                reading = (answer.title, answer.author) if answer and answer.title and answer.author else None
+                self.name_readings[_task_key(items)] = reading or read_names(evidence)
                 return
             album_info = self.get_album_info(verdict.asin, verdict.candidate.region)
         except Exception:
@@ -383,6 +398,7 @@ class Audible(MetadataSourcePlugin):
         Catalogues are tried in order and the first to hold a clear match wins: Audible in each
         region, then Storytel. Later ones are only asked when the earlier ones settled nothing.
         """
+        self.last_answer = None
         regions = [regions] if isinstance(regions, str) else regions
         places = [("audible", r) for r in regions]
         if self.config["storytel"]:
@@ -421,6 +437,7 @@ class Audible(MetadataSourcePlugin):
         answer = identifier.identify(evidence, ranked)
         if answer is None:
             return verdict
+        self.last_answer = answer
         self._log.debug(f"Model's reading of '{evidence.folder}': {answer.to_dict()}")
         verdict = accept_ai_choice(answer.chosen_asin, answer.confidence, ranked, evidence)
         if verdict.confident:
@@ -553,6 +570,7 @@ class Audible(MetadataSourcePlugin):
         if not getattr(task, "is_album", False):
             return
         self.auto_matches.pop(_task_key(task.items), None)
+        self.name_readings.pop(_task_key(task.items), None)
         applied = task.choice_flag is importer.Action.APPLY
         for item in task.items:
             original = self.original_tags.pop(item.path, None)
@@ -567,6 +585,33 @@ class Audible(MetadataSourcePlugin):
                     "The files of '{}' could not be joined before the import: {}", task.match.info.album, detail
                 )
                 self._log.debug("Joining failed", exc_info=True)
+
+    @staticmethod
+    def album_from_names(title: str, author: str, items) -> AlbumInfo:
+        """A book known only by the title and author its names give. Everything else is left as the files have it."""
+        ordered = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        tracks = [
+            TrackInfo(
+                title=title if len(ordered) == 1 else item.title or pathlib.Path(os.fsdecode(item.path)).stem,
+                track_id=None,
+                artist=author,
+                index=index,
+                medium=1,
+                length=item.length,
+                data_source=NAMES_DATA_SOURCE,
+            )
+            for index, item in enumerate(ordered, start=1)
+        ]
+        return AlbumInfo(
+            tracks=tracks,
+            album=title,
+            album_id=None,
+            albumtype="audiobook",
+            mediums=1,
+            artist=author,
+            album_sort=title,
+            data_source=NAMES_DATA_SOURCE,
+        )
 
     def get_album_from_yaml_metadata(self, data, items) -> AlbumInfo:
         """Returns an `AlbumInfo` object by populating it with details from metadata.yml"""
@@ -874,7 +919,7 @@ class Audible(MetadataSourcePlugin):
         moving = session.config["move"].get(bool)
         if not wanted or not (moving or session.config["copy"].get(bool)):
             return
-        if match.info.data_source not in (self.data_source, *OTHER_DATA_SOURCES, YAML_DATA_SOURCE):
+        if match.info.data_source not in BOOK_DATA_SOURCES:
             return
         if len(match.mapping) < 2 or match.extra_items or match.extra_tracks:
             return
@@ -999,7 +1044,7 @@ class Audible(MetadataSourcePlugin):
     def add_chapter_marks(self, lib, album) -> None:
         items = os_sorted(album.items(), key=lambda i: util.bytestring_path(i.path))
         items.sort(key=lambda i: (i.disc or 0, i.track or 0))
-        if not items or items[0].get("data_source") not in (self.data_source, *OTHER_DATA_SOURCES, YAML_DATA_SOURCE):
+        if not items or items[0].get("data_source") not in BOOK_DATA_SOURCES:
             return
 
         early = self.joined_albums.pop(album.id, None)
@@ -1265,13 +1310,14 @@ class Audible(MetadataSourcePlugin):
         item = items[0]
         destination = os.path.dirname(item.path)
 
-        if self.config["write_description_file"]:
+        # A book known only by its names has neither, and an empty file tells nobody anything
+        if self.config["write_description_file"] and item.comments:
             description = item.comments
             with open(os.path.join(destination, b"desc.txt"), "w", encoding="utf-8") as f:
                 f.write(description)
 
-        if self.config["write_reader_file"]:
-            narrator = ", ".join(item.composers or [])
+        if self.config["write_reader_file"] and item.composers:
+            narrator = ", ".join(item.composers)
             with open(os.path.join(destination, b"reader.txt"), "w", encoding="utf-8") as f:
                 f.write(narrator)
 
