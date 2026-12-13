@@ -207,3 +207,20 @@ def test_names_never_outweigh_a_length_that_disagrees():
 )
 def test_title_and_author_are_read_from_the_names_alone(evidence, names):
     assert read_names(evidence) == names
+
+
+def test_files_are_paired_with_tracks_by_name_not_by_likeness():
+    from types import SimpleNamespace
+
+    from beetsplug.audible import in_file_order
+
+    files = [SimpleNamespace(path=f"/b/{n} Seeds of Murder.mp3".encode()) for n in ("10", "2", "33", "1", "8")]
+    tracks = [SimpleNamespace(medium=1, index=i) for i in (3, 1, 5, 2, 4)]
+    pairs = in_file_order(files, tracks)
+    assert [(f.path.decode()[3:5].strip(), t.index) for f, t in pairs] == [
+        ("1", 1),
+        ("2", 2),
+        ("8", 3),
+        ("10", 4),
+        ("33", 5),
+    ]

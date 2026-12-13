@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.2.1 (2026-12-13)
+
+### Fix
+
+- A book's files are paired with its tracks in the order of their names. Beets pairs them by likeness, which shuffled the parts of a book whose files all carry the same title or differ in length from the catalogue's edition, and the book was then joined in that shuffled order.
+- Natural sorting of file names now works: files numbered without leading zeros (`1`, `2`, ... `10`) were ordered `1, 10, 2`.
+- When every file of a joined book has the same title, its chapter marks are named "Part 1", "Part 2" and so on.
+
 ## v2.2.0 (2026-12-10)
 
 ### Feat

@@ -331,3 +331,8 @@ def test_a_playlist_posing_as_an_audio_file_cannot_make_ffmpeg_use_the_network(t
 
         with pytest.raises(TimeoutError):
             server.accept()
+
+
+def test_files_that_all_share_one_title_are_numbered():
+    marks, _ = chapters.choose_marks([], [1000, 2000, 3000], ["Seeds of Murder"] * 3, 0)
+    assert [m.title for m in marks] == ["Part 1", "Part 2", "Part 3"]

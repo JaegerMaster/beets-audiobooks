@@ -108,6 +108,9 @@ def choose_marks(chapters, file_lengths_ms: list[int], file_titles: list[str], r
 
     if several_files:
         reason = "the catalogue has no chapters for it" if not chapters else "the audio is not the catalogue's length"
+        if len(set(file_titles)) == 1:
+            # Every file carries the book's title: thirty chapters of one name tell a listener nothing
+            file_titles = [f"Part {n}" for n in range(1, len(file_titles) + 1)]
         return marks_from_files(file_lengths_ms, file_titles), f"one chapter per file, since {reason}"
 
     if not chapters:

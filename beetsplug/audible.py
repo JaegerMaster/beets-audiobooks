@@ -16,7 +16,6 @@ from beets import config as beets_config
 from beets import importer, library, metadata_plugins, ui, util
 from beets.autotag.distance import distance
 from beets.autotag.hooks import AlbumInfo, TrackInfo
-from beets.autotag.match import assign_items
 from beets.metadata_plugins import MetadataSourcePlugin
 from beets.util import PromptChoice, get_most_common_tags
 from beets.util.color import colorize
@@ -314,9 +313,7 @@ class Audible(MetadataSourcePlugin):
         # Use natural sorting instead of lexigraphical to avoid this order:
         # chapter 1, 10, 12, ..., 19, 2, etc
         # This does work correctly when the album has multiple disks
-        # using the bytestring_path function from Beets is needed for correctness
-        # I was noticing inaccurate sorting if using str to convert paths to strings
-        naturally_sorted_items = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        naturally_sorted_items = os_sorted(items, key=_path_text)
         length_scale = self.length_scale(album_info, items)
         album_info.tracks = [
             TrackInfo(
@@ -536,7 +533,7 @@ class Audible(MetadataSourcePlugin):
 
     def apply_auto_match(self, items, album_info) -> None:
         """Fills in the tags Beets compares on, so that an identified book scores as a match."""
-        ordered = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        ordered = os_sorted(items, key=_path_text)
         tracks = album_info.tracks
         chapterized = (
             self.config["match_chapters"]
@@ -589,7 +586,7 @@ class Audible(MetadataSourcePlugin):
     @staticmethod
     def album_from_names(title: str, author: str, items) -> AlbumInfo:
         """A book known only by the title and author its names give. Everything else is left as the files have it."""
-        ordered = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        ordered = os_sorted(items, key=_path_text)
         tracks = [
             TrackInfo(
                 title=title if len(ordered) == 1 else item.title or pathlib.Path(os.fsdecode(item.path)).stem,
@@ -655,7 +652,7 @@ class Audible(MetadataSourcePlugin):
         }
         track_attributes = {**common_attributes, "composers": data["narrators"]}
 
-        naturally_sorted_items = os_sorted(items, key=lambda i: util.bytestring_path(i.path))
+        naturally_sorted_items = os_sorted(items, key=_path_text)
         # populate tracks by using some of the info from the files being imported
         tracks = [
             TrackInfo(
@@ -923,7 +920,7 @@ class Audible(MetadataSourcePlugin):
             return
         if len(match.mapping) < 2 or match.extra_items or match.extra_tracks:
             return
-        items = os_sorted(match.mapping, key=lambda i: util.bytestring_path(i.path))
+        items = os_sorted(match.mapping, key=_path_text)
         items.sort(key=lambda i: (match.mapping[i].medium or 0, match.mapping[i].index or 0))
         paths = [os.fsdecode(i.path) for i in items]
         extensions = {chapter_marks.extension(path) for path in paths}
@@ -1042,7 +1039,7 @@ class Audible(MetadataSourcePlugin):
             os.rmdir(self.work_directory_path(lib))
 
     def add_chapter_marks(self, lib, album) -> None:
-        items = os_sorted(album.items(), key=lambda i: util.bytestring_path(i.path))
+        items = os_sorted(album.items(), key=_path_text)
         items.sort(key=lambda i: (i.disc or 0, i.track or 0))
         if not items or items[0].get("data_source") not in BOOK_DATA_SOURCES:
             return
@@ -1329,15 +1326,28 @@ class Audible(MetadataSourcePlugin):
         # AlbumMatch carries matched and unmatched items separately; use both so
         # manual ASIN matches can align against the full import task.
         all_items = match.items + match.extra_items
-        chapter_count_from_audible = self.maybe_align_tracks_with_items(match.info, all_items, is_likely_match=True)
-        if chapter_count_from_audible is None:
-            return
+        # Tracks become the files themselves, unless there is one file per chapter of the catalogue
+        self.maybe_align_tracks_with_items(match.info, all_items, is_likely_match=True)
+        self.keep_file_order(match)
 
-        item_info_pairs, extra_items, extra_tracks = assign_items(all_items, match.info.tracks)
-        match.mapping = dict(item_info_pairs)
-        match.extra_items = extra_items
-        match.extra_tracks = extra_tracks
-        match.distance = distance(get_most_common_tags(all_items), match.info, item_info_pairs, len(extra_items))
+    def keep_file_order(self, match) -> None:
+        """
+        Pairs a book's files with its tracks in the order of the files' names.
+
+        Beets pairs them by likeness, which suits an album of songs with different titles. A book's
+        parts are all called much the same, and their lengths differ from the catalogue's whenever
+        the recording does, so likeness shuffles them: the 33rd file becomes the 4th track, and the
+        book would be joined in that order. The names are the only order a book's files have.
+        """
+        all_items = match.items + match.extra_items
+        tracks = match.info.tracks
+        if len(all_items) < 2 or len(all_items) != len(tracks):
+            return
+        pairs = in_file_order(all_items, tracks)
+        match.mapping = dict(pairs)
+        match.extra_items = []
+        match.extra_tracks = []
+        match.distance = distance(get_most_common_tags(all_items), match.info, pairs, 0)
 
     def before_choose_candidate_event(self, session, task) -> list[PromptChoice]:
         return [PromptChoice("n", "regioN switch", self.book_level_region_switch)]
@@ -1401,6 +1411,17 @@ def get_item_region(item) -> str | None:
     else:
         result = None
     return result
+
+
+def _path_text(item) -> str:
+    """An item's path as text. Natural sorting only reads numbers in text: bytes sort as "1, 10, 2"."""
+    return os.fsdecode(item.path)
+
+
+def in_file_order(items, tracks) -> list[tuple]:
+    """Each file with the track it is, going by the natural order of the files' paths ("2" before "10")."""
+    ordered = os_sorted(items, key=_path_text)
+    return list(zip(ordered, sorted(tracks, key=lambda t: (t.medium or 0, t.index or 0)), strict=True))
 
 
 def _task_key(items) -> frozenset:
