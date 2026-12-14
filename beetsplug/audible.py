@@ -22,6 +22,7 @@ from beets.util.color import colorize
 from natsort import os_sorted
 
 from . import chapters as chapter_marks
+from . import gather as gathering
 from .ai import DEFAULT_MODEL, BookIdentifier
 from .api import (
     AUDIBLE_REGIONS,
@@ -1329,6 +1330,60 @@ class Audible(MetadataSourcePlugin):
         # Tracks become the files themselves, unless there is one file per chapter of the catalogue
         self.maybe_align_tracks_with_items(match.info, all_items, is_likely_match=True)
         self.keep_file_order(match)
+
+    # ------------------------------ gathering scattered parts ------------------------------ #
+
+    def commands(self):
+        command = ui.Subcommand(
+            "audible-gather",
+            help="gather books whose parts each sit in a folder of their own, ready to import",
+        )
+        command.parser.usage = "%prog audible-gather [options] FOLDER..."
+        command.parser.add_option(
+            "-p", "--pretend", action="store_true", help="show what would be gathered, move nothing"
+        )
+        command.parser.add_option("-y", "--yes", action="store_true", help="gather every book found without asking")
+        command.func = self.gather_command
+        return [command]
+
+    def gather_command(self, lib, opts, args) -> None:
+        if not args:
+            raise ui.UserError(
+                "name the folder that holds the scattered parts, e.g. beet audible-gather ~/Downloads/review"
+            )
+        for directory in args:
+            directory = os.path.abspath(os.path.expanduser(directory))
+            if not os.path.isdir(directory):
+                raise ui.UserError(f"not a folder: {directory}")
+            books = gathering.find_books(gathering.part_folders(directory))
+            if not books:
+                ui.print_(f"{directory}: no book found in parts here")
+                continue
+            for book in books:
+                self.offer_to_gather(directory, book, opts)
+
+    def offer_to_gather(self, directory: str, book, opts) -> None:
+        """Shows one book found in parts and, unless told otherwise, asks before gathering it."""
+        seconds = 0.0
+        for part in book.parts:
+            for entry in os.scandir(os.path.join(directory, part)):
+                if entry.name.lower().endswith(gathering.AUDIO_EXTENSIONS):
+                    with suppress(Exception):
+                        seconds += mediafile.MediaFile(entry.path).length or 0
+        hours, minutes = divmod(round(seconds / 60), 60)
+        notes = [f"{len(book.parts)} parts", f"{hours}h {minutes:02d}m"]
+        if book.missing:
+            notes.append(colorize("text_warning", gathering.describe_missing(book.missing)))
+        if seconds / len(book.parts) > gathering.LONG_PART_SEC:
+            notes.append(colorize("text_warning", "long parts: these may be separate books"))
+        ui.print_(f"{book.name} ({', '.join(notes)})")
+        ui.print_(f"    {book.parts[0]}  ...  {book.parts[-1]}")
+        if opts.pretend or not (opts.yes or ui.input_yn("    Gather into one folder (Y/n)?")):
+            return
+        left = gathering.gather(directory, book)
+        for path in left:
+            ui.print_(f"    left in place, a file of that name is already there: {path}")
+        ui.print_(f"    gathered into {os.path.join(directory, book.name)}")
 
     def keep_file_order(self, match) -> None:
         """

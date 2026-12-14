@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.0 (2026-12-14)
+
+### Feat
+
+- New command `beet audible-gather FOLDER` for downloads that put every part of a book in a folder of its own (`01 Title/01 Title.mp3`, `Title-Part02/...`). It groups the folders whose names differ only in a number, reports the parts, total length and any numbers the run skips, and after asking moves each book's parts into one folder that can be imported as a book. `--pretend` moves nothing; `--yes` does not ask.
+
 ## v2.2.1 (2026-12-13)
 
 ### Fix

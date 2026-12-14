@@ -17,6 +17,7 @@ Inside Beets the plugin is still called `audible`, so a config written for the o
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
+- [Books that arrive in scattered parts](#books-that-arrive-in-scattered-parts)
 - [Automatic matching](#automatic-matching)
 - [Chapter marks](#chapter-marks)
 - [Importing non-Audible content](#importing-non-audible-content)
@@ -34,7 +35,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.2.1/beets_audiobooks-2.2.1-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.3.0/beets_audiobooks-2.3.0-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -173,6 +174,30 @@ If a book is not matched, or is matched to the wrong one:
 4. If the book is on neither Audible nor Storytel, the plugin offers one match made of the title and author it read from the file and folder names, shown as coming from "File names". Accept it to file the book under that author and title; its own tags, cover and chapter marks are kept, and nothing else is filled in. In quiet mode (`-q`) such a book follows your `quiet_fallback` setting instead. For full details (narrator, description, series), describe the book in a `metadata.yml`.
 
 When a book has exactly as many files as Audible has chapters, each file is given its chapter's title. If the files do not actually follow the chapters, set `match_chapters: false` for that import.
+
+## Books that arrive in scattered parts
+
+Some downloads put every part of a book in a folder of its own:
+
+```text
+01 A Nose for Mischief/01 A Nose for Mischief.mp3
+02 A Nose for Mischief/02 A Nose for Mischief.mp3
+A Crimson Warning-Part01/A Crimson Warning-Part01.mp3
+A Crimson Warning-Part02/A Crimson Warning-Part02.mp3
+```
+
+Beets imports a folder as a book, so each part would be taken for a book a few minutes long. Gather them first:
+
+```bash
+beet audible-gather ~/Downloads/review
+```
+
+The command looks at the folders that hold exactly one audio file and groups the ones whose names differ only in a number. For each book it finds, it shows the name, the number of parts, the total length and any part numbers the run skips, and asks before it moves anything. The parts are moved into one folder named after the book, keeping their own file names, and the emptied folders are removed. Nothing is looked up online and no file is ever overwritten.
+
+- `-p` / `--pretend` shows what would be gathered and moves nothing.
+- `-y` / `--yes` gathers every book found without asking.
+
+Check what it reports before you say yes. A book shown with missing parts is incomplete, or has parts somewhere else. Two whole books whose names differ only in a number ("Dune 1", "Dune 2") look like two parts of one book; they are flagged as "long parts", and you answer no.
 
 ## Automatic matching
 
