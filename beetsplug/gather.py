@@ -52,16 +52,20 @@ def _book_name(name: str, number: re.Match) -> str:
     return re.sub(r"\s+", " ", joined).strip(" -_.,")
 
 
-def find_books(names: list[str]) -> list[Book]:
+def find_books(names: list[str], gathered: dict[str, str] | None = None) -> list[Book]:
     """
     Sorts folder names into books, where several names differ only in one number.
+
+    `gathered` maps the names of parts that are already together in a folder to that folder
+    (see `gathered_parts`), so that a part which turns up later joins the rest of its book.
 
     A name can hold more than one number ("03 - Series 02 - Title"). The part's number is the
     one that, taken away, leaves the fewest different names: taking away the series number
     instead would make every chapter a book of its own.
     """
+    gathered = {part: folder for part, folder in (gathered or {}).items() if part not in names}
     alike: dict[str, list[str]] = {}
-    for name in names:
+    for name in [*names, *gathered]:
         alike.setdefault(_NUMBER.sub("\0", name).casefold(), []).append(name)
 
     books = []
@@ -87,11 +91,15 @@ def find_books(names: list[str]) -> list[Book]:
         for shelf in shelves.values():
             if len(shelf) < 2:
                 continue
-            parts = natsorted(shelf)
-            name = _book_name(parts[0], numbers[parts[0]][position])
+            parts = natsorted(n for n in shelf if n not in gathered)
+            homes = {gathered[n] for n in shelf if n in gathered}
+            if not parts or len(homes) > 1:
+                continue
+            # Parts already together decide where the rest go, whatever that folder is called
+            name = homes.pop() if homes else _book_name(parts[0], numbers[parts[0]][position])
             if not name or name.startswith("."):
                 continue
-            present = {int(re.match(r"\d+", numbers[n][position].group()).group()) for n in parts}
+            present = {int(re.match(r"\d+", numbers[n][position].group()).group()) for n in shelf}
             run = range(min(present), max(present) + 1)
             missing = [n for n in run if n not in present] if len(run) < 10000 else []
             books.append(Book(name=name, parts=parts, missing=missing))
@@ -109,6 +117,19 @@ def part_folders(directory: str) -> list[str]:
             continue
         if sum(e.name.lower().endswith(AUDIO_EXTENSIONS) for e in inside) == 1:
             found.append(entry.name)
+    return found
+
+
+def gathered_parts(directory: str) -> dict[str, str]:
+    """The audio files of folders that already hold several, by name without extension, with their folder."""
+    found = {}
+    for entry in os.scandir(directory):
+        if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+            continue
+        inside = list(os.scandir(entry.path))
+        audio = [e.name for e in inside if e.name.lower().endswith(AUDIO_EXTENSIONS)]
+        if len(audio) > 1 and not any(e.is_dir(follow_symlinks=False) for e in inside):
+            found.update({os.path.splitext(name)[0]: entry.name for name in audio})
     return found
 
 

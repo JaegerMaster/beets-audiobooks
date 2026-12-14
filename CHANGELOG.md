@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.1 (2026-12-14)
+
+### Fix
+
+- `beet audible-gather` left a part in its own folder when the rest of its book had already been gathered, since one folder alone is not a group. Such a part is now recognised by the files already together and added to their folder.
+
 ## v2.3.0 (2026-12-14)
 
 ### Feat

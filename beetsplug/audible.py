@@ -1355,7 +1355,7 @@ class Audible(MetadataSourcePlugin):
             directory = os.path.abspath(os.path.expanduser(directory))
             if not os.path.isdir(directory):
                 raise ui.UserError(f"not a folder: {directory}")
-            books = gathering.find_books(gathering.part_folders(directory))
+            books = gathering.find_books(gathering.part_folders(directory), gathering.gathered_parts(directory))
             if not books:
                 ui.print_(f"{directory}: no book found in parts here")
                 continue
@@ -1371,7 +1371,9 @@ class Audible(MetadataSourcePlugin):
                     with suppress(Exception):
                         seconds += mediafile.MediaFile(entry.path).length or 0
         hours, minutes = divmod(round(seconds / 60), 60)
-        notes = [f"{len(book.parts)} parts", f"{hours}h {minutes:02d}m"]
+        count = f"{len(book.parts)} part{'s' if len(book.parts) > 1 else ''}"
+        joining = os.path.isdir(os.path.join(directory, book.name))
+        notes = [f"{count} to add to the folder already there" if joining else count, f"{hours}h {minutes:02d}m"]
         if book.missing:
             notes.append(colorize("text_warning", gathering.describe_missing(book.missing)))
         if seconds / len(book.parts) > gathering.LONG_PART_SEC:

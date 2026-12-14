@@ -35,7 +35,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.3.0/beets_audiobooks-2.3.0-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.3.1/beets_audiobooks-2.3.1-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -193,6 +193,8 @@ beet audible-gather ~/Downloads/review
 ```
 
 The command looks at the folders that hold exactly one audio file and groups the ones whose names differ only in a number. For each book it finds, it shows the name, the number of parts, the total length and any part numbers the run skips, and asks before it moves anything. The parts are moved into one folder named after the book, keeping their own file names, and the emptied folders are removed. Nothing is looked up online and no file is ever overwritten.
+
+A part that turns up after the rest were gathered is found on the next run and added to the folder its book is already in.
 
 - `-p` / `--pretend` shows what would be gathered and moves nothing.
 - `-y` / `--yes` gathers every book found without asking.

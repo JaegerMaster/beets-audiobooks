@@ -2,7 +2,7 @@
 
 import pytest
 
-from beetsplug.gather import Book, describe_missing, find_books, gather, part_folders
+from beetsplug.gather import Book, describe_missing, find_books, gather, gathered_parts, part_folders
 
 
 @pytest.mark.parametrize(
@@ -108,3 +108,26 @@ def test_gathering_never_overwrites_a_file(tmp_path):
     assert (tmp_path / "Book" / "cover.jpg").read_bytes() == b"kept"
     assert (tmp_path / "Book" / "01 Book.mp3").exists()
     assert (tmp_path / "01 Book" / "cover.jpg").exists()
+
+
+def test_a_part_that_turns_up_later_joins_the_parts_already_gathered(tmp_path):
+    _tree(
+        tmp_path,
+        {
+            "The Counterfeit Heiress": [f"The Counterfeit Heiress-Part0{n}.mp3" for n in (1, 2, 3, 4)],
+            "The Counterfeit Heiress-Part05": ["The Counterfeit Heiress-Part05.mp3"],
+            "The Counterfeit Heiress-Part07": ["The Counterfeit Heiress-Part07.mp3"],
+            "Another Book": ["a-1.mp3", "a-2.mp3"],
+        },
+    )
+    (book,) = find_books(part_folders(str(tmp_path)), gathered_parts(str(tmp_path)))
+    assert book.name == "The Counterfeit Heiress"
+    assert book.parts == ["The Counterfeit Heiress-Part05", "The Counterfeit Heiress-Part07"]
+    assert book.missing == [6]
+    gather(str(tmp_path), book)
+    assert len(list((tmp_path / "The Counterfeit Heiress").iterdir())) == 6
+
+
+def test_a_lone_numbered_folder_with_no_book_to_join_is_left_alone(tmp_path):
+    _tree(tmp_path, {"Book 2": ["Book 2.mp3"], "Other": ["x-1.mp3", "x-2.mp3"]})
+    assert find_books(part_folders(str(tmp_path)), gathered_parts(str(tmp_path))) == []
