@@ -368,8 +368,12 @@ class Audible(MetadataSourcePlugin):
             if not verdict.confident:
                 self._log.info(f"Could not identify '{evidence.folder}' automatically: {verdict.reason}")
                 answer = self.last_answer
-                reading = (answer.title, answer.author) if answer and answer.title and answer.author else None
-                self.name_readings[_task_key(items)] = reading or read_names(evidence)
+                model_reading = (answer.title, answer.author) if answer and answer.title and answer.author else None
+                # The folder's own "Author - Title" is trusted over the model's guess at it
+                reading = read_names(evidence) or model_reading
+                self.name_readings[_task_key(items)] = reading
+                if reading and not evidence.album:
+                    self.apply_name_reading(items, *reading)
                 return
             album_info = self.get_album_info(verdict.asin, verdict.candidate.region)
         except Exception:
@@ -562,6 +566,27 @@ class Audible(MetadataSourcePlugin):
             # Either the chapter this file is, or the file's own title (its name, if it had none)
             item.title = album_info.tracks[index - 1].title
         self.auto_matches[_task_key(items)] = album_info
+
+    def apply_name_reading(self, items, title: str, author: str) -> None:
+        """
+        Fills in the tags Beets searches with from the title and author the names give, for a
+        book that could not be identified and whose files have no album tag.
+
+        Without this Beets searches with whatever the files hold, which for untagged files is
+        the `fromfilename` plugin's guess from a file name ("This-is-Ikigai-365.mp3" gives the
+        artist "This") rather than the folder's "Author - Title". Only empty tags are filled,
+        in memory only; on_import_task_choice puts them back unless a match is applied.
+        """
+        self._log.info("Searching for '{}' by {}, as the names read", title, author)
+        for item in items:
+            self.original_tags.setdefault(item.path, {f: item[f] for f in AUTO_MATCH_FIELDS})
+            item.album = title
+            if not item.artist:
+                item.artist = author
+            if not item.albumartist:
+                item.albumartist = author
+            if len(items) == 1 and not item.title:
+                item.title = title
 
     def on_import_task_choice(self, session, task) -> None:
         """Puts the files' own tags back if the identified book was not applied after all."""

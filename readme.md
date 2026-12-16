@@ -35,7 +35,7 @@ You need Python 3.10 or newer, Beets 2.14, and `ffmpeg` on your PATH (used to jo
 1. Install the latest release. Each release on the [releases page](https://github.com/JaegerMaster/beets-audiobooks/releases) has a `.whl` file attached; give its address to pip:
 
    ```sh
-   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.3.1/beets_audiobooks-2.3.1-py3-none-any.whl"
+   pip install "https://github.com/JaegerMaster/beets-audiobooks/releases/download/v2.3.2/beets_audiobooks-2.3.2-py3-none-any.whl"
    ```
 
    Or install the current state of the `main` branch:
@@ -163,7 +163,7 @@ The book's details are looked for in this order:
 
 1. A `metadata.yml` file in the folder (see [Importing non-Audible content](#importing-non-audible-content)). When present, nothing is looked up online.
 2. Automatic matching, from the names, tags and length of the files.
-3. A search on the album and artist tags. With the `fromfilename` plugin, missing tags are guessed from file names first.
+3. A search on the album and artist tags. When automatic matching did not settle the book and the files have no album tag, the title and author are taken from a folder named `Author - Title` first (or from the AI step's reading when the folder does not split that way), so the `fromfilename` plugin's guess from a file name is not what gets searched.
 4. A search on the folder name.
 
 If a book is not matched, or is matched to the wrong one:
