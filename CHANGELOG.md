@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.2 (2026-12-18)
+
+### Fix
+
+- A book imported with "Use as-is" (U) whose tags Beets could not read reached the library named after its file, with no author or album. This happens with M4B files written in QuickTime style, whose tags ffprobe and Audiobookshelf see but Beets does not. On U the plugin now fills in only the empty title, author, album artist, album, year, narrator, genre and description: first from the tags ffprobe finds in the file, then from the file and folder names (`Author - Title`, or `Title by Author` for a lone file in a folder of the same name). A tag Beets did read is never changed. With `import: write: yes` the filled tags are written to the file.
+
 ## v2.3.1 (2026-12-14)
 
 ### Fix
