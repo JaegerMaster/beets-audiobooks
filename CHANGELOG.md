@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.3 (2026-12-18)
+
+### Fix
+
+- A book that could not be identified automatically, with files that have no album tag, is now searched for by the title and author its folder name gives ("Author - Title"), instead of by whatever the files held. Before, Beets searched with the `fromfilename` plugin's guess from the file name, so `Akihiro Hasegawa - This is Ikigai 365/This-is-Ikigai-365.mp3` was searched for as "This" and offered ten unrelated books. The folder name is trusted over the AI step's reading of it; the AI's reading is used when the folder does not split into author and title. Only empty tags are filled, in memory, and they are put back when the book is skipped or imported as-is.
+
 ## v2.3.2 (2026-12-18)
 
 ### Fix

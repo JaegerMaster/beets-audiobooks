@@ -147,6 +147,8 @@ def plugin(shared_plugin, monkeypatch):
     shared_plugin.config["ai_match"] = True
     shared_plugin.config["storytel"] = True
     shared_plugin.storytel_books.clear()
+    for remembered in (shared_plugin.original_tags, shared_plugin.name_readings, shared_plugin.auto_matches):
+        remembered.clear()
     # Nothing here may reach the network: Storytel finds nothing unless a test says otherwise
     monkeypatch.setattr(audible_module, "search_storytel", lambda title, locale="en": [])
     return shared_plugin
@@ -394,3 +396,129 @@ def test_storytel_entries_without_an_audio_edition_are_ignored(monkeypatch):
     monkeypatch.setattr(api, "make_request", lambda url: json.dumps(response).encode())
 
     assert len(api.search_storytel("Kafan")) == 1
+
+
+# ------------------- a book that could not be identified is searched for by its names ------------------- #
+
+IKIGAI_FOLDER = "/books/Akihiro Hasegawa - This is Ikigai 365"
+
+
+def untagged_task(*file_names, **tags):
+    from beets.library import Item
+
+    items = [
+        Item(path=f"{IKIGAI_FOLDER}/{name}".encode(), length=3600.0, title="", artist="", album="", **tags)
+        for name in file_names
+    ]
+    return SimpleNamespace(is_album=True, items=items)
+
+
+def failing_identification(plugin, monkeypatch, model_answer=None):
+    from beetsplug.matching import Verdict
+
+    def identify(evidence, regions):
+        plugin.last_answer = model_answer
+        return Verdict(reason="the model did not pick a book")
+
+    monkeypatch.setattr(plugin, "identify_book", identify)
+
+
+def test_an_unidentified_untagged_book_is_searched_for_by_its_folder_name(plugin, monkeypatch):
+    failing_identification(plugin, monkeypatch)
+    task = untagged_task("This-is-Ikigai-365.mp3")
+
+    plugin.on_import_task_start(None, task)
+
+    item = task.items[0]
+    assert (item.album, item.artist, item.albumartist, item.title) == (
+        "This is Ikigai 365",
+        "Akihiro Hasegawa",
+        "Akihiro Hasegawa",
+        "This is Ikigai 365",
+    )
+
+
+def test_the_fromfilename_plugin_no_longer_guesses_over_the_folder_name(plugin, monkeypatch):
+    from beetsplug.fromfilename import FromFilenamePlugin
+
+    failing_identification(plugin, monkeypatch)
+    task = untagged_task("This-is-Ikigai-365.mp3")
+
+    plugin.on_import_task_start(None, task)
+    FromFilenamePlugin().filename_task(task, None)
+
+    assert (task.items[0].artist, task.items[0].title) == ("Akihiro Hasegawa", "This is Ikigai 365")
+
+
+def test_the_search_uses_the_folder_name_once_the_tags_are_filled(plugin, monkeypatch):
+    failing_identification(plugin, monkeypatch)
+    task = untagged_task("This-is-Ikigai-365.mp3")
+    plugin.on_import_task_start(None, task)
+    queries = []
+    monkeypatch.setattr(plugin, "get_albums", lambda query, region: queries.append(query) or [])
+    plugin.config["tag_from_names"] = True
+
+    item = task.items[0]
+    offered = plugin.candidates(task.items, item.artist, item.album, False)
+
+    assert queries[0] == "This is Ikigai 365 Akihiro Hasegawa"
+    assert [(a.album, a.artist) for a in offered] == [("This is Ikigai 365", "Akihiro Hasegawa")]
+
+
+def test_the_folder_name_is_trusted_over_the_models_reading(plugin, monkeypatch):
+    from beetsplug.ai import Identification
+
+    failing_identification(plugin, monkeypatch, Identification(title="Ikigai", author="Hector Garcia"))
+    task = untagged_task("This-is-Ikigai-365.mp3")
+
+    plugin.on_import_task_start(None, task)
+
+    assert (task.items[0].album, task.items[0].artist) == ("This is Ikigai 365", "Akihiro Hasegawa")
+
+
+def test_the_models_reading_is_used_when_the_folder_name_gives_no_author(plugin, monkeypatch):
+    from beetsplug.ai import Identification
+
+    failing_identification(plugin, monkeypatch, Identification(title="This is Ikigai 365", author="Akihiro Hasegawa"))
+    task = untagged_task("This-is-Ikigai-365.mp3")
+    for item in task.items:
+        item.path = b"/books/ikigai365/This-is-Ikigai-365.mp3"
+
+    plugin.on_import_task_start(None, task)
+
+    assert (task.items[0].album, task.items[0].artist) == ("This is Ikigai 365", "Akihiro Hasegawa")
+
+
+def test_files_with_an_album_tag_keep_their_own_tags(plugin, monkeypatch):
+    failing_identification(plugin, monkeypatch)
+    task = untagged_task("01.mp3", "02.mp3")
+    for item in task.items:
+        item.album, item.artist = "Ikigai Daily", "Someone Else"
+
+    plugin.on_import_task_start(None, task)
+
+    assert {(i.album, i.artist) for i in task.items} == {("Ikigai Daily", "Someone Else")}
+
+
+def test_only_empty_tags_are_filled_and_titles_of_several_files_are_left_alone(plugin, monkeypatch):
+    failing_identification(plugin, monkeypatch)
+    task = untagged_task("01.mp3", "02.mp3")
+    task.items[0].artist = task.items[1].artist = "A. Hasegawa"
+
+    plugin.on_import_task_start(None, task)
+
+    assert [(i.album, i.artist, i.title) for i in task.items] == [("This is Ikigai 365", "A. Hasegawa", "")] * 2
+
+
+def test_the_files_own_tags_come_back_when_the_book_is_skipped(plugin, monkeypatch):
+    from beets import importer
+
+    failing_identification(plugin, monkeypatch)
+    task = untagged_task("This-is-Ikigai-365.mp3")
+    plugin.on_import_task_start(None, task)
+
+    task.choice_flag = importer.Action.SKIP
+    plugin.on_import_task_choice(None, task)
+
+    item = task.items[0]
+    assert (item.album, item.artist, item.albumartist, item.title) == ("", "", "", "")
