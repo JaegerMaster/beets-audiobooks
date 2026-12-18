@@ -626,6 +626,7 @@ class Audible(MetadataSourcePlugin):
         items = task.items
         ffprobe = chapter_marks.find_tool(chapter_marks.find_tool(self.config["ffmpeg"].as_str()) or "", "ffprobe")
         filled = set()
+        guesses = {id(item): asis.drop_file_name_guesses(item) for item in items}
         for item in items:
             if asis.has_placeholder_title(item) or not (item.album and item.artist and item.albumartist and item.year):
                 filled.update(asis.fill_from_container(item, asis.read_container_tags(os.fsdecode(item.path), ffprobe)))
@@ -633,6 +634,8 @@ class Audible(MetadataSourcePlugin):
             reading = read_names(gather_evidence(items)) or asis.single_file_reading(items)
             if reading:
                 filled.update(asis.fill_from_names(items, *reading))
+        for item in items:
+            asis.restore_guesses(item, guesses[id(item)])
         if filled:
             self._log.info(
                 "Filled in the empty {} of '{}', imported as it is", ", ".join(sorted(filled)), items[0].album or "?"
