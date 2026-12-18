@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.3.4 (2026-12-18)
+
+### Fix
+
+- "Use as-is" no longer keeps what the fromfilename plugin guessed from a download's file name (`tmp - 52187` became artist `tmp`, title `52187`) over the tags ffprobe finds in the file or the book's folder name. A guess is kept only for a field nothing better is found for.
+- A lone file whose title is just "Title by Author", with the author confirmed by the folder name, is titled "Title".
+
 ## v2.3.3 (2026-12-18)
 
 ### Fix

@@ -15,6 +15,8 @@ import pathlib
 import re
 import subprocess
 
+import mediafile
+
 from .chapters import _LOCAL_FILES_ONLY
 from .matching import clean_name
 
@@ -28,6 +30,8 @@ CONTAINER_TAGS = {
     "genre": ("genre",),
     "comments": ("description", "comment"),
 }
+# Fields fromfilename may fill from a file's name
+GUESSABLE_FIELDS = ("title", "artist")
 
 
 def read_container_tags(path: str, ffprobe: str | None) -> dict[str, str]:
@@ -99,6 +103,39 @@ def single_file_reading(items) -> tuple[str, str] | None:
     return (title.strip(), author.strip()) if by and title.strip() and author.strip() else None
 
 
+def names_title_and_author(text: str, title: str, author: str) -> bool:
+    """True when `text` is just "Title by Author" for this book, as a lone file's title tag often reads."""
+    return clean_name(text or "").casefold() == clean_name(f"{title} by {author}").casefold()
+
+
+def drop_file_name_guesses(item) -> dict[str, str]:
+    """
+    Empties the fields the file itself does not hold, and returns what they held.
+
+    The fromfilename plugin fills an empty title (and artist) from the file's name before this
+    plugin sees the book; a download's name such as "tmp - 52187" is not worth keeping over the
+    tags ffprobe finds or the book's folder name. The guesses are put back with `restore_guesses`
+    for whatever nothing better is found for.
+    """
+    try:
+        held = mediafile.MediaFile(os.fsdecode(item.path))
+    except Exception:
+        return {}
+    guesses = {}
+    for field in GUESSABLE_FIELDS:
+        if item.get(field) and not getattr(held, field, None):
+            guesses[field] = item[field]
+            item[field] = ""
+    return guesses
+
+
+def restore_guesses(item, guesses: dict[str, str]) -> None:
+    """Puts back the file-name guesses for the fields that are still empty."""
+    for field, value in guesses.items():
+        if not item.get(field):
+            item[field] = value
+
+
 def fill_from_names(items, title: str, author: str) -> list[str]:
     """Fills an untagged book's empty album and author from the names it was read from. Returns the fields filled."""
     filled = set()
@@ -110,7 +147,7 @@ def fill_from_names(items, title: str, author: str) -> list[str]:
             if not item.get(field):
                 item[field] = author
                 filled.add(field)
-        if len(items) == 1 and has_placeholder_title(item):
+        if len(items) == 1 and (has_placeholder_title(item) or names_title_and_author(item.title, title, author)):
             item.title = title
             filled.add("title")
     return sorted(filled)
