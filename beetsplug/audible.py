@@ -21,6 +21,7 @@ from beets.util import PromptChoice, get_most_common_tags
 from beets.util.color import colorize
 from natsort import os_sorted
 
+from . import asis
 from . import chapters as chapter_marks
 from . import gather as gathering
 from .ai import DEFAULT_MODEL, BookIdentifier
@@ -132,6 +133,7 @@ class Audible(MetadataSourcePlugin):
         self.storytel_books = {}
         # What the files' tags were before an automatic match filled them in
         self.original_tags = {}
+        self.asis_filled = set()  # import tasks whose as-is tags were filled in, to be written to their files
         self._identifier = None
 
         self.register_listener("import_task_start", self.on_import_task_start)
@@ -599,6 +601,11 @@ class Audible(MetadataSourcePlugin):
             original = self.original_tags.pop(item.path, None)
             if original and not applied:
                 item.update(original)
+        if task.choice_flag is importer.Action.ASIS:
+            try:
+                self.fill_asis_tags(task)
+            except Exception:
+                self._log.warning("Could not fill in the empty tags of a book imported as it is", exc_info=True)
         if applied:
             try:
                 self.merge_before_import(session, task)
@@ -608,6 +615,29 @@ class Audible(MetadataSourcePlugin):
                     "The files of '{}' could not be joined before the import: {}", task.match.info.album, detail
                 )
                 self._log.debug("Joining failed", exc_info=True)
+
+    def fill_asis_tags(self, task) -> None:
+        """
+        Fills in the tags Beets could not read for a book imported as it is. Tags it did read are left alone.
+
+        The file's container is asked first (ffprobe sees QuickTime-style M4B tags that Beets
+        does not), then the names of the file and folder.
+        """
+        items = task.items
+        ffprobe = chapter_marks.find_tool(chapter_marks.find_tool(self.config["ffmpeg"].as_str()) or "", "ffprobe")
+        filled = set()
+        for item in items:
+            if asis.has_placeholder_title(item) or not (item.album and item.artist and item.albumartist and item.year):
+                filled.update(asis.fill_from_container(item, asis.read_container_tags(os.fsdecode(item.path), ffprobe)))
+        if any(not (i.album and i.albumartist) for i in items):
+            reading = read_names(gather_evidence(items)) or asis.single_file_reading(items)
+            if reading:
+                filled.update(asis.fill_from_names(items, *reading))
+        if filled:
+            self._log.info(
+                "Filled in the empty {} of '{}', imported as it is", ", ".join(sorted(filled)), items[0].album or "?"
+            )
+            self.asis_filled.add(task)
 
     @staticmethod
     def album_from_names(title: str, author: str, items) -> AlbumInfo:
@@ -1315,6 +1345,11 @@ class Audible(MetadataSourcePlugin):
     def on_import_task_files(self, task, session) -> None:
         if task in self.early_merges:
             self.joined_albums[task.album.id] = self.early_merges.pop(task)
+        if task in self.asis_filled:
+            self.asis_filled.discard(task)
+            if beets_config["import"]["write"].get(bool):
+                for item in task.imported_items():
+                    self.write_tags(item)
         self.write_book_description_and_narrator(task.imported_items())
         if self.config["fetch_art"] and task in self.cover_art:
             cover_path = self.cover_art.pop(task)
